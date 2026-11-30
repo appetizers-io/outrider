@@ -112,6 +112,7 @@ type PR struct {
 	State          string `json:"state"`
 	Author         *User  `json:"author"`
 	HeadRefName    string `json:"headRefName"`
+	HeadRefOid     string `json:"headRefOid"`
 	BaseRefName    string `json:"baseRefName"`
 	HeadRepository *struct {
 		Name string `json:"name"`
@@ -137,11 +138,37 @@ func (p PR) Open() bool { return p.State == "OPEN" }
 
 const prFields = "number,title,url,state,author,headRefName,baseRefName," +
 	"headRepository,headRepositoryOwner,maintainerCanModify,reviewDecision," +
-	"statusCheckRollup,body,createdAt,labels"
+	"statusCheckRollup,body,createdAt,labels,headRefOid"
 
 // PRView looks a pull request up.
 func (c *Client) PRView(ctx context.Context, repo string, n int) (PR, error) {
 	return JSON[PR](ctx, c, "pr", "view", strconv.Itoa(n), "--repo", repo, "--json", prFields)
+}
+
+// CommitAuthor is the login of the account a commit is attributed to, "" when
+// GitHub can't match its author to an account.
+func (c *Client) CommitAuthor(ctx context.Context, repo, sha string) (string, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	query := fmt.Sprintf("query=query { repository(owner: %s, name: %s) { object(oid: %s) { ... on Commit { author { user { login } } } } } }",
+		quote(owner), quote(name), quote(sha))
+	res, err := JSON[struct {
+		Data struct {
+			Repository *struct {
+				Object *struct {
+					Author *struct {
+						User *User `json:"user"`
+					} `json:"author"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}](ctx, c, "api", "graphql", "-f", query)
+	if err != nil {
+		return "", err
+	}
+	if r := res.Data.Repository; r != nil && r.Object != nil && r.Object.Author != nil && r.Object.Author.User != nil {
+		return r.Object.Author.User.Login, nil
+	}
+	return "", nil
 }
 
 var badConclusions = []string{"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "ERROR", "STARTUP_FAILURE"}

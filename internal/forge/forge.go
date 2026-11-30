@@ -37,6 +37,8 @@ type Watcher interface {
 	PendingReplies(ctx context.Context, repo string, n int, login string) ([][]github.Comment, error)
 	InvolvedPRs(ctx context.Context, login string) (map[string]github.Involved, error)
 	MyEyes(ctx context.Context, prs []github.Ref, reaction string, where []string) map[string]*string
+	ReactedPRs(ctx context.Context, scope, login, reaction string) ([]github.Involved, error)
+	CommitAuthor(ctx context.Context, repo, sha string) (string, error)
 	DiscussionsResolved(ctx context.Context, repo string, n int) (bool, error)
 }
 

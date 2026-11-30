@@ -19,7 +19,8 @@ flowchart TD
 Every `interval_seconds` (default 60) outrider reads your notifications with
 `gh api`, including read ones, from the last `lookback_hours` (default 168).
 It never marks a notification read. It also searches open PRs you're involved
-in, so an opt-in reaction on an older PR still counts. Repeated failures back
+in and the included repos' open PRs that carry your opt-in reaction, so a
+reaction on an older PR still counts. Repeated failures back
 off up to 15 minutes.
 
 What was handled is kept in `~/.local/state/outrider/state.json`. `--dry-run`

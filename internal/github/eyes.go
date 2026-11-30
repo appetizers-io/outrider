@@ -152,3 +152,62 @@ func (c *Client) MyEyes(ctx context.Context, prs []Ref, reaction string, where [
 	}
 	return out
 }
+
+// reactedPages caps the reaction search: GitHub search stops at 1000 results.
+const reactedPages = 10
+
+// ReactedPRs are the open PRs of others in scope (a search qualifier such as
+// repo:owner/name or user:owner) whose description carries my reaction. A
+// reaction creates no notification and no involvement, so this is the only
+// way to see it on a PR I have not touched otherwise.
+func (c *Client) ReactedPRs(ctx context.Context, scope, login, reaction string) ([]Involved, error) {
+	type result struct {
+		Data struct {
+			Search struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []struct {
+					reactable
+					Number     int `json:"number"`
+					Repository *struct {
+						NameWithOwner string `json:"nameWithOwner"`
+					} `json:"repository"`
+					Author *User `json:"author"`
+				} `json:"nodes"`
+			} `json:"search"`
+		} `json:"data"`
+	}
+	content := ReactionContent[reaction]
+	args := fmt.Sprintf("query: %s, type: ISSUE, first: 100", quote("is:pr is:open archived:false -author:"+login+" "+scope))
+	var out []Involved
+	after := ""
+	for range reactedPages {
+		page := args
+		if after != "" {
+			page += ", after: " + quote(after)
+		}
+		query := fmt.Sprintf("query=query { search(%s) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number repository { nameWithOwner } author { login } %s } } } }", page, eyes)
+		res, err := JSON[result](ctx, c, "api", "graphql", "-f", query)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range res.Data.Search.Nodes {
+			if n.Repository == nil || n.Number == 0 || !n.mine(content) {
+				continue
+			}
+			author := ""
+			if n.Author != nil {
+				author = n.Author.Login
+			}
+			out = append(out, Involved{Repo: n.Repository.NameWithOwner, N: n.Number, Author: author})
+		}
+		info := res.Data.Search.PageInfo
+		if !info.HasNextPage || info.EndCursor == "" {
+			break
+		}
+		after = info.EndCursor
+	}
+	return out, nil
+}

@@ -270,3 +270,75 @@ func TestSaveContextFailsWhenGitHubDoes(t *testing.T) {
 	c := fake(func([]string) (any, error) { return nil, errors.New("offline") })
 	require.Error(t, c.SaveContext(t.Context(), "o/r", 7, t.TempDir()))
 }
+
+func TestReactedPRs(t *testing.T) {
+	r := require.New(t)
+	node := func(n int, content string, mine bool) map[string]any {
+		return map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": "o/r"}, "author": map[string]any{"login": "bob"},
+			"reactionGroups": []any{map[string]any{"content": content, "viewerHasReacted": mine}}}
+	}
+	pages := []map[string]any{
+		{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "c1"}, "nodes": []any{
+			node(1, "ROCKET", true), node(2, "ROCKET", false), node(3, "EYES", true)}},
+		{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "c2"}, "nodes": []any{node(4, "ROCKET", true)}},
+	}
+	var queries []string
+	c := fake(func(args []string) (any, error) {
+		q := args[len(args)-1]
+		queries = append(queries, q)
+		return map[string]any{"data": map[string]any{"search": pages[len(queries)-1]}}, nil
+	})
+	got, err := c.ReactedPRs(t.Context(), "repo:o/r", "me", "rocket")
+	r.NoError(err)
+	r.Equal([]Involved{{Repo: "o/r", N: 1, Author: "bob"}, {Repo: "o/r", N: 4, Author: "bob"}}, got)
+	r.Len(queries, 2)
+	r.Contains(queries[0], `search(query: "is:pr is:open archived:false -author:me repo:o/r"`)
+	r.NotContains(queries[0], "after:")
+	r.Contains(queries[1], `after: "c1"`)
+}
+
+func TestReactedPRsStopsAfterTenPages(t *testing.T) {
+	calls := 0
+	c := fake(func([]string) (any, error) {
+		calls++
+		return map[string]any{"data": map[string]any{"search": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "c"}, "nodes": []any{}}}}, nil
+	})
+	_, err := c.ReactedPRs(t.Context(), "user:o", "me", "eyes")
+	require.NoError(t, err)
+	require.Equal(t, 10, calls)
+}
+
+func TestCommitAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user any
+		want string
+	}{
+		{name: "linked", user: map[string]any{"login": "bob"}, want: "bob"},
+		{name: "no account", user: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query string
+			c := fake(func(args []string) (any, error) {
+				query = args[len(args)-1]
+				return map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{"author": map[string]any{"user": tc.user}}}}}, nil
+			})
+			got, err := c.CommitAuthor(t.Context(), "o/r", "abc123")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Contains(t, query, `repository(owner: "o", name: "r") { object(oid: "abc123")`)
+		})
+	}
+}
+
+// Without the head in the field list, gh leaves it out and no push is seen.
+func TestPRViewAsksForTheHead(t *testing.T) {
+	c := fake(func(args []string) (any, error) {
+		require.Contains(t, strings.Split(args[len(args)-1], ","), "headRefOid")
+		return map[string]any{"headRefOid": "abc123"}, nil
+	})
+	pr, err := c.PRView(t.Context(), "o/r", 7)
+	require.NoError(t, err)
+	require.Equal(t, "abc123", pr.HeadRefOid)
+}
