@@ -34,6 +34,9 @@ type hub struct {
 	commits        map[string]*string          // head sha -> author login (nil: unlinked); missing: lookup fails
 	reacted        map[string][]map[string]any // reaction search scope -> nodes
 	reactedFails   map[string]bool             // reaction search scope -> fails
+	reactedFailsP2 map[string]bool             // reaction search scope -> its second page fails
+	clock          time.Time                   // Poller.Now with slowReads
+	slowReads      bool                        // reading conversation comments takes an hour
 	searches       []string                    // reaction search queries, in order
 	launches       []launch
 	launchOK       bool
@@ -49,7 +52,7 @@ type launch struct {
 func newHub(t *testing.T) *hub {
 	return &hub{t: t, prs: map[string]map[string]any{}, activity: map[string][]map[string]any{},
 		reviewComments: map[string][]map[string]any{}, eyes: map[string]*string{}, launchOK: true,
-		commits: map[string]*string{}, reacted: map[string][]map[string]any{}, reactedFails: map[string]bool{}}
+		commits: map[string]*string{}, reacted: map[string][]map[string]any{}, reactedFails: map[string]bool{}, reactedFailsP2: map[string]bool{}}
 }
 
 func (h *hub) pr(n int, author string, state ...string) {
@@ -100,7 +103,7 @@ var (
 	alias      = regexp.MustCompile(`p(\d+): repository\(owner: "([^"]*)", name: "([^"]*)"\) \{ pullRequest\(number: (\d+)\)`)
 	pullsPath  = regexp.MustCompile(`^repos/([^/]+/[^/]+)/(pulls|issues)/(\d+)/(comments|reviews)\?per_page=100$`)
 	commitOID  = regexp.MustCompile(`object\(oid: "([^"]*)"\)`)
-	searchQ    = regexp.MustCompile(`search\(query: "is:pr is:open archived:false -author:me ([^"]*)", type: ISSUE`)
+	searchQ    = regexp.MustCompile(`search\(query: "is:pr is:open archived:false reactions:(?:>|\\u003e)0 -author:me ([^"]*)", type: ISSUE`)
 	yesEyes    = map[string]any{"reactionGroups": []any{map[string]any{"content": "EYES", "viewerHasReacted": true}}}
 	noReaction = map[string]any{"reactionGroups": []any{}}
 )
@@ -127,15 +130,16 @@ func (h *hub) gh(_ context.Context, c proc.Cmd) (proc.Result, error) {
 	case a[0] == "api" && a[1] == "graphql" && searchQ.MatchString(a[3]):
 		h.searches = append(h.searches, a[3])
 		sc := searchQ.FindStringSubmatch(a[3])[1]
-		if h.reactedFails[sc] {
+		later := strings.Contains(a[3], "after:")
+		if h.reactedFails[sc] || later && h.reactedFailsP2[sc] {
 			return fail()
 		}
 		nodes := h.reacted[sc]
-		if nodes == nil {
+		if nodes == nil || later {
 			nodes = []map[string]any{}
 		}
 		return out(map[string]any{"data": map[string]any{"search": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "x"}, "nodes": nodes}}})
+			"pageInfo": map[string]any{"hasNextPage": h.reactedFailsP2[sc], "endCursor": "x"}, "nodes": nodes}}})
 	case a[0] == "api" && a[1] == "graphql" && commitOID.MatchString(a[3]):
 		login, ok := h.commits[commitOID.FindStringSubmatch(a[3])[1]]
 		if !ok {
@@ -191,6 +195,9 @@ func (h *hub) gh(_ context.Context, c proc.Cmd) (proc.Result, error) {
 		case m[2] == "pulls" && m[4] == "comments":
 			return out([]any{h.reviewComments[k]})
 		case m[2] == "issues":
+			if h.slowReads {
+				h.clock = h.clock.Add(time.Hour)
+			}
 			return out([]any{h.activity[k]})
 		}
 		return out([]any{[]any{}})
@@ -1015,21 +1022,76 @@ func TestWatchedPRPush(t *testing.T) {
 	}
 }
 
-func TestFailedCommitAuthorLookupRetriesThePush(t *testing.T) {
+// Without the push's author the push waits for the next pass, but the
+// activity is judged now, as if nothing had been pushed.
+func TestFailedCommitAuthorLookupKeepsThePushPending(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		activity map[string]any
+		trigger  string // first pass; "": no launch
+		gated    []int64
+	}{
+		{name: "nothing new"},
+		{name: "my own comment", activity: act(1, "2026-01-02", "me", "tested")},
+		{name: "comment from someone else", activity: act(1, "2026-01-02", "alice", "looks off"), trigger: "review/discussion changed", gated: []int64{1}},
+		{name: "mention", activity: mention(2, fresh(5), "@me have a look"), trigger: "@me mentioned: https://x/c2", gated: []int64{2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			h := newHub(t)
+			s := h.pushed(new("bob"))
+			delete(h.commits, "h2")
+			if tc.activity != nil {
+				h.activity["o/r#5"] = []map[string]any{tc.activity}
+			}
+			p := h.poller("triggers: {opt_in: {on_change: {check: true}}}")
+			h.poll(p, s)
+			if tc.trigger == "" {
+				r.Empty(h.launches)
+			} else {
+				r.Len(h.launches, 1)
+				r.Equal(tc.trigger, h.launches[0].trigger)
+				r.True(h.launches[0].hasGate)
+				r.Equal(tc.gated, ids(h.launches[0].gated))
+			}
+			r.Equal("h1", s.Watched["o/r#5"].Head)
+			r.Equal(h.fingerprint("o/r#5"), *s.Watched["o/r#5"].Fingerprint)
+			r.Greater(s.Handled["o/r#5"], "2026-01-01")
+
+			n := len(h.launches)
+			h.commits["h2"] = new("bob")
+			h.poll(p, s)
+			r.Len(h.launches, n+1, "only the push, nothing judged before")
+			r.Equal("new commits pushed", h.launches[n].trigger)
+			r.False(h.launches[n].hasGate)
+			r.Equal("h2", s.Watched["o/r#5"].Head)
+		})
+	}
+}
+
+// Handled is when the activity was read: a comment written while the pass
+// ran, too late to be read, is new to the next pass.
+func TestCommentDuringThePassIsNewNextTime(t *testing.T) {
 	r := require.New(t)
 	h := newHub(t)
-	s := h.pushed(nil)
-	delete(h.commits, "h2")
+	h.pr(5, "bob")
+	h.eyes["o/r#5"] = new("PR description")
+	h.activity["o/r#5"] = []map[string]any{act(1, "2026-01-02T00:00:00Z", "alice", "first")}
+	s := watchedState(t, new("stale"))
+	h.clock = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	read := h.clock
+	h.slowReads = true
 	p := h.poller("")
-	h.poll(p, s)
-	r.Empty(h.launches)
-	r.Equal("h1", s.Watched["o/r#5"].Head)
-	r.Equal("2026-01-01", s.Handled["o/r#5"])
-
-	h.commits["h2"] = new("bob")
+	p.Now = func() time.Time { return h.clock }
 	h.poll(p, s)
 	r.Len(h.launches, 1)
-	r.Equal("h2", s.Watched["o/r#5"].Head)
+	r.Equal(iso(read), s.Handled["o/r#5"])
+
+	// written half way through the slow read, so the pass didn't see it
+	h.activity["o/r#5"] = append(h.activity["o/r#5"], act(2, iso(read.Add(30*time.Minute)), "alice", "second"))
+	h.poll(p, s)
+	r.Len(h.launches, 2)
+	r.Equal([]int64{2}, ids(h.launches[1].gated))
 }
 
 func TestRefusedPushLaunchRetries(t *testing.T) {
@@ -1133,11 +1195,12 @@ func TestReactionSearchScopes(t *testing.T) {
 		{name: "no include globs", want: nil},
 		{name: "repos and owners", include: []string{"o/r", "x/*"}, want: []string{"repo:o/r", "user:x"}},
 		{name: "other glob shapes", include: []string{"o/r-*", "*/r", "o*/*", "*"}, want: nil},
-		{name: "reaction not on descriptions", config: "triggers: {opt_in: {where: [comment]}}", include: []string{"o/r"}, want: nil},
+		// the repo's own rule rejects the hits
+		{name: "reaction not on descriptions", config: "triggers: {opt_in: {where: [comment]}}", include: []string{"o/r"}, want: []string{"repo:o/r"}},
 		{name: "opt-in off", config: "triggers: {opt_in: {enabled: false}}", include: []string{"o/r"}, want: nil},
-		// one search per reaction in use: here only 🚀, from the repo it is on for
-		{name: "opt-in on in one repo", config: "triggers: {opt_in: {enabled: false}}\noverrides: [{match: [{repo: o/x}], triggers: {opt_in: {enabled: true, reaction: rocket}}}]",
-			include: []string{"o/r"}, want: []string{"repo:o/r"}},
+		// the hits carry their reactions: one search per scope, whatever the reactions in use
+		{name: "two reactions in use", config: "overrides: [{match: [{repo: x/*}], triggers: {opt_in: {reaction: rocket}}}]",
+			include: []string{"o/r", "x/*"}, want: []string{"repo:o/r", "user:x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHub(t)
@@ -1164,7 +1227,7 @@ func TestFoundReactionsAreFiltered(t *testing.T) {
 		repo   string
 		n      int
 		author string
-	}{{"o/r", 5, "bob"}, {"o/r", 6, "me"}, {"o/r", 7, "bob"}, {"o/ex", 1, "bob"}, {"o/off", 2, "bob"}, {"o/rk", 3, "bob"}, {"o/rk", 4, "bob"}} {
+	}{{"o/r", 5, "bob"}, {"o/r", 6, "me"}, {"o/r", 7, "bob"}, {"o/ex", 1, "bob"}, {"o/off", 2, "bob"}, {"o/rk", 3, "bob"}, {"o/rk", 4, "bob"}, {"o/rk", 9, "bob"}, {"o/cm", 8, "bob"}} {
 		h.prIn(k.repo, k.n, k.author)
 		h.eyes[fmt.Sprintf("%s#%d", k.repo, k.n)] = new("PR description")
 	}
@@ -1174,13 +1237,16 @@ func TestFoundReactionsAreFiltered(t *testing.T) {
 		reactedNode("o/r", 7, "bob", "EYES"),  // found
 		reactedNode("o/ex", 1, "bob", "EYES"), // excluded repo
 		reactedNode("o/off", 2, "bob", "EYES"),
-		reactedNode("o/rk", 3, "bob", "EYES"),   // o/rk opts in with 🚀
-		reactedNode("o/rk", 4, "bob", "ROCKET"), // found
+		reactedNode("o/rk", 3, "bob", "EYES"),           // o/rk opts in with 🚀
+		reactedNode("o/rk", 4, "bob", "ROCKET"),         // found
+		reactedNode("o/rk", 9, "bob", "EYES", "ROCKET"), // found
+		reactedNode("o/cm", 8, "bob", "EYES"),           // o/cm opts in on comments only
 	}
 	s := watchedState(t, new(h.fingerprint("o/r#5")))
 	p := h.poller(`overrides:
   - {match: [{repo: o/off}], triggers: {opt_in: {enabled: false}}}
-  - {match: [{repo: o/rk}], triggers: {opt_in: {reaction: rocket}}}`)
+  - {match: [{repo: o/rk}], triggers: {opt_in: {reaction: rocket}}}
+  - {match: [{repo: o/cm}], triggers: {opt_in: {where: [comment]}}}`)
 	h.include(p, "o/*")
 	ex, err := config.RepoGlobs([]string{"o/ex"})
 	r.NoError(err)
@@ -1190,8 +1256,8 @@ func TestFoundReactionsAreFiltered(t *testing.T) {
 	for _, l := range h.launches {
 		got = append(got, l.key+" "+l.trigger)
 	}
-	r.ElementsMatch([]string{"o/r#7 👀 opt-in (on PR description)", "o/rk#4 🚀 opt-in (on PR description)"}, got)
-	for _, k := range []string{"o/r#6", "o/ex#1", "o/off#2", "o/rk#3"} {
+	r.ElementsMatch([]string{"o/r#7 👀 opt-in (on PR description)", "o/rk#4 🚀 opt-in (on PR description)", "o/rk#9 🚀 opt-in (on PR description)"}, got)
+	for _, k := range []string{"o/r#6", "o/ex#1", "o/off#2", "o/rk#3", "o/cm#8"} {
 		r.NotContains(s.Candidates, k)
 	}
 }
@@ -1203,14 +1269,18 @@ func TestFailingReactionSearchIsNotFatal(t *testing.T) {
 	h.involved = []map[string]any{{"repository_url": "https://api.github.com/repos/o/r", "number": 5, "user": map[string]any{"login": "bob"}}}
 	h.eyes["o/r#5"] = new("PR description")
 	h.eyes["o/r#7"] = new("PR description")
+	h.prIn("o/y", 3, "bob")
+	h.eyes["o/y#3"] = new("PR description")
 	h.reactedFails["repo:o/x"] = true
+	h.reactedFailsP2["repo:o/y"] = true // the hits of its first page still count
+	h.reacted["repo:o/y"] = []map[string]any{reactedNode("o/y", 3, "bob", "EYES")}
 	h.reacted["repo:o/r"] = []map[string]any{reactedNode("o/r", 7, "bob", "EYES")}
 	p := h.poller("")
-	h.include(p, "o/x", "o/r")
+	h.include(p, "o/x", "o/y", "o/r")
 	h.poll(p, liveState(t))
 	var got []string
 	for _, l := range h.launches {
 		got = append(got, l.key)
 	}
-	require.ElementsMatch(t, []string{"o/r#5", "o/r#7"}, got)
+	require.ElementsMatch(t, []string{"o/r#5", "o/r#7", "o/y#3"}, got)
 }

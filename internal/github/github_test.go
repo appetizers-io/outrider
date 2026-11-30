@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -271,42 +272,75 @@ func TestSaveContextFailsWhenGitHubDoes(t *testing.T) {
 	require.Error(t, c.SaveContext(t.Context(), "o/r", 7, t.TempDir()))
 }
 
+// reactedNode is a search hit o/r#n by bob; mine are the reactions I left.
+func reactedNode(n int, mine ...string) map[string]any {
+	groups := []any{map[string]any{"content": "HEART", "viewerHasReacted": false}}
+	for _, x := range mine {
+		groups = append(groups, map[string]any{"content": x, "viewerHasReacted": true})
+	}
+	return map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": "o/r"}, "author": map[string]any{"login": "bob"}, "reactionGroups": groups}
+}
+
+func reactedPage(next bool, nodes ...map[string]any) map[string]any {
+	return map[string]any{"data": map[string]any{"search": map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": next, "endCursor": "c"}, "nodes": nodes}}}
+}
+
 func TestReactedPRs(t *testing.T) {
 	r := require.New(t)
-	node := func(n int, content string, mine bool) map[string]any {
-		return map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": "o/r"}, "author": map[string]any{"login": "bob"},
-			"reactionGroups": []any{map[string]any{"content": content, "viewerHasReacted": mine}}}
-	}
 	pages := []map[string]any{
-		{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "c1"}, "nodes": []any{
-			node(1, "ROCKET", true), node(2, "ROCKET", false), node(3, "EYES", true)}},
-		{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "c2"}, "nodes": []any{node(4, "ROCKET", true)}},
+		reactedPage(true, reactedNode(1, "ROCKET", "EYES"), reactedNode(2), reactedNode(3, "THUMBS_UP")),
+		reactedPage(false, reactedNode(4, "EYES")),
 	}
 	var queries []string
 	c := fake(func(args []string) (any, error) {
-		q := args[len(args)-1]
-		queries = append(queries, q)
-		return map[string]any{"data": map[string]any{"search": pages[len(queries)-1]}}, nil
+		// GraphQL reads \u003e in a string as >
+		queries = append(queries, strings.ReplaceAll(args[len(args)-1], `\u003e`, ">"))
+		return pages[len(queries)-1], nil
 	})
-	got, err := c.ReactedPRs(t.Context(), "repo:o/r", "me", "rocket")
+	got, err := c.ReactedPRs(t.Context(), "repo:o/r", "me")
 	r.NoError(err)
-	r.Equal([]Involved{{Repo: "o/r", N: 1, Author: "bob"}, {Repo: "o/r", N: 4, Author: "bob"}}, got)
+	var keys []string
+	for _, x := range got {
+		keys = append(keys, fmt.Sprintf("%s#%d", x.Repo, x.N))
+	}
+	r.Equal([]string{"o/r#1", "o/r#3", "o/r#4"}, keys) // #2: none of mine
+	r.Equal("bob", got[0].Author)
+	r.ElementsMatch([]string{"rocket", "eyes"}, got[0].Reactions)
+	r.Equal([]string{"+1"}, got[1].Reactions)
 	r.Len(queries, 2)
-	r.Contains(queries[0], `search(query: "is:pr is:open archived:false -author:me repo:o/r"`)
+	r.Contains(queries[0], `search(query: "is:pr is:open archived:false reactions:>0 -author:me repo:o/r"`)
 	r.NotContains(queries[0], "after:")
-	r.Contains(queries[1], `after: "c1"`)
+	r.Contains(queries[1], `after: "c"`)
 }
 
-func TestReactedPRsStopsAfterTenPages(t *testing.T) {
-	calls := 0
-	c := fake(func([]string) (any, error) {
-		calls++
-		return map[string]any{"data": map[string]any{"search": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "c"}, "nodes": []any{}}}}, nil
-	})
-	_, err := c.ReactedPRs(t.Context(), "user:o", "me", "eyes")
-	require.NoError(t, err)
-	require.Equal(t, 10, calls)
+func TestReactedPRsReturnsHitsBeforeAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pages int // pages that answer; the next one fails
+		next  bool
+		calls int
+		want  int
+	}{
+		{name: "first page fails", pages: 0, calls: 1, want: 0},
+		{name: "a later page fails", pages: 2, next: true, calls: 3, want: 2},
+		{name: "more than ten pages", pages: 100, next: true, calls: 10, want: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			c := fake(func([]string) (any, error) {
+				calls++
+				if calls > tc.pages {
+					return nil, errors.New("rate limited")
+				}
+				return reactedPage(tc.next, reactedNode(calls, "EYES")), nil
+			})
+			got, err := c.ReactedPRs(t.Context(), "user:o", "me")
+			require.Error(t, err)
+			require.Len(t, got, tc.want)
+			require.Equal(t, tc.calls, calls)
+		})
+	}
 }
 
 func TestCommitAuthor(t *testing.T) {

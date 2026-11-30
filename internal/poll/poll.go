@@ -408,6 +408,8 @@ func (ps *pass) optIn(ctx context.Context) {
 			}
 			continue
 		}
+		// activity posted after this read must stay newer than the cursor
+		readAt := iso(ps.Now())
 		items, err := ps.forge().Activity(ctx, ref.Repo, ref.N)
 		if err != nil {
 			continue
@@ -423,12 +425,18 @@ func (ps *pass) optIn(ctx context.Context) {
 		if !pushed && w.Fingerprint != nil && *w.Fingerprint == fp {
 			continue
 		}
-		judged := func() {
-			if !ps.DryRun {
-				w.Fingerprint, w.Head = &fp, head
-				s.Watched[k] = w
-				s.Handled[k] = iso(ps.Now())
+		// judged records the activity read above and, when the push was
+		// decided too, the new head
+		judged := func(withHead bool) {
+			if ps.DryRun {
+				return
 			}
+			w.Fingerprint = &fp
+			if withHead {
+				w.Head = head
+			}
+			s.Watched[k] = w
+			s.Handled[k] = readAt
 		}
 		t := s.Handled[k]
 		newer := NewerThan(items, t)
@@ -442,19 +450,23 @@ func (ps *pass) optIn(ctx context.Context) {
 		// my own or ignored authors' activity, or edits/deletions only; a
 		// mention already handled the activity
 		quiet := mentioned || OnlyNoise(newer, ps.Login, ignore, optIn.OnChange.IgnoreOwnActivity)
+		decided := true // whether the push, if any, was judged
 		if pushed {
 			by, err := ps.forge().CommitAuthor(ctx, ref.Repo, head)
 			if err != nil {
-				continue // leave the push pending for another attempt
+				// keep the push pending, but don't hold up the activity
+				ps.Log.Warn(k + ": author of the new head unknown; push left pending: " + err.Error())
+				decided, pushed = false, false
+			} else {
+				mine := optIn.OnChange.IgnoreOwnActivity && strings.EqualFold(by, ps.Login)
+				pushed = !mine && (by == "" || !ignore.MatchLogin(by))
 			}
-			mine := optIn.OnChange.IgnoreOwnActivity && strings.EqualFold(by, ps.Login)
-			pushed = !mine && (by == "" || !ignore.MatchLogin(by))
 		}
 		if quiet && !pushed {
 			if !mentioned {
 				ps.Log.Info(k + ": nothing new from others; not launching")
 			}
-			judged()
+			judged(decided)
 			continue
 		}
 		trigger := "review/discussion changed"
@@ -471,7 +483,7 @@ func (ps *pass) optIn(ctx context.Context) {
 		}
 		req := session.Request{Repo: ref.Repo, N: ref.N, PR: pr, Event: "review_change", Trigger: trigger, Gate: gate}
 		if ps.Launch(ctx, req) {
-			judged()
+			judged(decided)
 		}
 	}
 }
@@ -488,9 +500,9 @@ func reactedScope(pattern string) string {
 	return ""
 }
 
-// reacted are the PRs of the included repos with my opt-in reaction on the
-// description, one search per reaction in use. Without include globs there
-// is nothing to search.
+// reacted are the PRs of the included repos whose description carries my
+// opt-in reaction for their repo, one search per scope. Without include globs
+// there is nothing to search.
 func (ps *pass) reacted(ctx context.Context) []github.Involved {
 	var scopes []string
 	for _, g := range ps.Include {
@@ -498,28 +510,17 @@ func (ps *pass) reacted(ctx context.Context) []github.Involved {
 			scopes = append(scopes, sc)
 		}
 	}
-	if len(scopes) == 0 {
-		return nil
-	}
-	var reactions []string
-	for _, c := range ps.Cfg.Layers() {
-		o := c.Triggers.OptIn
-		if o.Enabled && slices.Contains(o.Where, "description") && !slices.Contains(reactions, o.Reaction) {
-			reactions = append(reactions, o.Reaction)
-		}
-	}
 	var out []github.Involved
-	for _, r := range reactions {
-		for _, sc := range scopes {
-			found, err := ps.forge().ReactedPRs(ctx, sc, ps.Login, r)
-			if err != nil {
-				ps.Log.Warn("reaction search in " + sc + " failed: " + err.Error())
-				continue
-			}
-			for _, x := range found {
-				if o := ps.optInOn(x.Repo); o != nil && o.Reaction == r {
-					out = append(out, x)
-				}
+	for _, sc := range scopes {
+		found, err := ps.forge().ReactedPRs(ctx, sc, ps.Login)
+		if err != nil {
+			// the hits from pages that worked still count
+			ps.Log.Warn("reaction search in " + sc + ": " + err.Error())
+		}
+		for _, x := range found {
+			o := ps.optInOn(x.Repo)
+			if o != nil && slices.Contains(o.Where, "description") && slices.Contains(x.Reactions, o.Reaction) {
+				out = append(out, x.Involved)
 			}
 		}
 	}

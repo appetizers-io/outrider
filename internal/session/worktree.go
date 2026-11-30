@@ -69,7 +69,10 @@ func (l *Launcher) worktree(ctx context.Context, repo string, n int) (string, er
 		return "", err
 	}
 	if strings.TrimSpace(status.Stdout) == "" {
-		_, _ = run(wt, 0, checkout...)
+		// a stale checkout would review an old head as if it were new
+		if _, err := run(wt, 0, checkout...); err != nil {
+			return "", err
+		}
 	} else {
 		l.Log.Info(fmt.Sprintf("%s#%d: preserving existing local changes", repo, n))
 	}
