@@ -17,9 +17,11 @@ type Candidate struct {
 	SeenAt float64 `json:"seen_at"` // unix seconds; older state files may lack it
 }
 
-// Watched is an opted-in PR, relaunched when its reviews and comments change.
+// Watched is an opted-in PR, relaunched when its reviews and comments change
+// or someone else pushes to it.
 type Watched struct {
 	Fingerprint *string `json:"fingerprint"`
+	Head        string  `json:"head,omitempty"` // head commit last judged; "" in older state files
 	PR          int     `json:"pr"`
 	Repo        string  `json:"repo"`
 }

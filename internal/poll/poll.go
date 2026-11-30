@@ -329,6 +329,14 @@ func (ps *pass) optIn(ctx context.Context) {
 		}
 		s.Candidates[k] = Candidate{Repo: x.Repo, PR: x.N, SeenAt: unix(ps.now)}
 	}
+	for _, x := range ps.reacted(ctx) {
+		k := key(x.Repo, x.N)
+		_, watched := s.Watched[k]
+		if strings.EqualFold(x.Author, ps.Login) || watched || !repoOK(x.Repo, ps.Include, ps.Exclude) {
+			continue
+		}
+		s.Candidates[k] = Candidate{Repo: x.Repo, PR: x.N, SeenAt: unix(ps.now)}
+	}
 
 	// 3) Candidates: detect the opt-in reaction added AFTER we first saw them.
 	keys := slices.SortedFunc(maps.Keys(s.Candidates), func(a, b string) int {
@@ -364,7 +372,7 @@ func (ps *pass) optIn(ctx context.Context) {
 				fp = new(Fingerprint(items))
 			} // else: the next watch pass relaunches on change
 			s.Handled[k] = iso(ps.Now())
-			s.Watched[k] = Watched{Repo: ref.Repo, PR: ref.N, Fingerprint: fp}
+			s.Watched[k] = Watched{Repo: ref.Repo, PR: ref.N, Fingerprint: fp, Head: pr.HeadRefOid}
 			delete(s.Candidates, k)
 		}
 	}
@@ -400,13 +408,35 @@ func (ps *pass) optIn(ctx context.Context) {
 			}
 			continue
 		}
+		// activity posted after this read must stay newer than the cursor
+		readAt := iso(ps.Now())
 		items, err := ps.forge().Activity(ctx, ref.Repo, ref.N)
 		if err != nil {
 			continue
 		}
 		fp := Fingerprint(items)
-		if w.Fingerprint != nil && *w.Fingerprint == fp {
+		head := pr.HeadRefOid
+		if w.Head == "" && head != "" && !ps.DryRun {
+			// a watch from an older state file: start tracking pushes from here
+			w.Head = head
+			s.Watched[k] = w
+		}
+		pushed := w.Head != "" && head != "" && head != w.Head
+		if !pushed && w.Fingerprint != nil && *w.Fingerprint == fp {
 			continue
+		}
+		// judged records the activity read above and, when the push was
+		// decided too, the new head
+		judged := func(withHead bool) {
+			if ps.DryRun {
+				return
+			}
+			w.Fingerprint = &fp
+			if withHead {
+				w.Head = head
+			}
+			s.Watched[k] = w
+			s.Handled[k] = readAt
 		}
 		t := s.Handled[k]
 		newer := NewerThan(items, t)
@@ -416,36 +446,85 @@ func (ps *pass) optIn(ctx context.Context) {
 		if !ok {
 			continue // leave the activity pending for another attempt
 		}
-		if mentioned {
-			if !ps.DryRun {
-				w.Fingerprint = &fp
-				s.Watched[k] = w
-				s.Handled[k] = iso(ps.Now())
-			}
-			continue // the mention already handled this change
-		}
 		_, ignore := ps.scoped(ref.Repo, false)
-		if OnlyNoise(newer, ps.Login, ignore, optIn.OnChange.IgnoreOwnActivity) {
-			// my own or ignored authors' activity, or edits/deletions only
-			ps.Log.Info(k + ": nothing new from others; not launching")
-			if !ps.DryRun {
-				w.Fingerprint = &fp
-				s.Watched[k] = w
-				s.Handled[k] = iso(ps.Now())
+		// my own or ignored authors' activity, or edits/deletions only; a
+		// mention already handled the activity
+		quiet := mentioned || OnlyNoise(newer, ps.Login, ignore, optIn.OnChange.IgnoreOwnActivity)
+		decided := true // whether the push, if any, was judged
+		if pushed {
+			by, err := ps.forge().CommitAuthor(ctx, ref.Repo, head)
+			if err != nil {
+				// keep the push pending, but don't hold up the activity
+				ps.Log.Warn(k + ": author of the new head unknown; push left pending: " + err.Error())
+				decided, pushed = false, false
+			} else {
+				mine := optIn.OnChange.IgnoreOwnActivity && strings.EqualFold(by, ps.Login)
+				pushed = !mine && (by == "" || !ignore.MatchLogin(by))
 			}
+		}
+		if quiet && !pushed {
+			if !mentioned {
+				ps.Log.Info(k + ": nothing new from others; not launching")
+			}
+			judged(decided)
 			continue
 		}
+		trigger := "review/discussion changed"
 		var gate func(context.Context) ([]github.Activity, error)
-		if optIn.OnChange.Check {
+		switch {
+		case pushed && quiet:
+			trigger = "new commits pushed"
+		case pushed:
+			trigger = "review/discussion changed, new commits pushed"
+		case optIn.OnChange.Check:
+			// a push needs a look whatever the activity says, so only
+			// activity alone goes through the launch check
 			gate = func(context.Context) ([]github.Activity, error) { return newer, nil }
 		}
-		req := session.Request{Repo: ref.Repo, N: ref.N, PR: pr, Event: "review_change", Trigger: "review/discussion changed", Gate: gate}
-		if ps.Launch(ctx, req) && !ps.DryRun {
-			w.Fingerprint = &fp
-			s.Watched[k] = w
-			s.Handled[k] = iso(ps.Now())
+		req := session.Request{Repo: ref.Repo, N: ref.N, PR: pr, Event: "review_change", Trigger: trigger, Gate: gate}
+		if ps.Launch(ctx, req) {
+			judged(decided)
 		}
 	}
+}
+
+// reactedScope is the search qualifier for an include glob: repo: for one
+// repo, user: for all of an owner's; "" for other shapes.
+func reactedScope(pattern string) string {
+	if RepoName.MatchString(pattern) {
+		return "repo:" + pattern
+	}
+	if owner, ok := strings.CutSuffix(pattern, "/*"); ok && RepoName.MatchString(owner+"/x") {
+		return "user:" + owner
+	}
+	return ""
+}
+
+// reacted are the PRs of the included repos whose description carries my
+// opt-in reaction for their repo, one search per scope. Without include globs
+// there is nothing to search.
+func (ps *pass) reacted(ctx context.Context) []github.Involved {
+	var scopes []string
+	for _, g := range ps.Include {
+		if sc := reactedScope(g.String()); sc != "" && !slices.Contains(scopes, sc) {
+			scopes = append(scopes, sc)
+		}
+	}
+	var out []github.Involved
+	for _, sc := range scopes {
+		found, err := ps.forge().ReactedPRs(ctx, sc, ps.Login)
+		if err != nil {
+			// the hits from pages that worked still count
+			ps.Log.Warn("reaction search in " + sc + ": " + err.Error())
+		}
+		for _, x := range found {
+			o := ps.optInOn(x.Repo)
+			if o != nil && slices.Contains(o.Where, "description") && slices.Contains(x.Reactions, o.Reaction) {
+				out = append(out, x.Involved)
+			}
+		}
+	}
+	return out
 }
 
 func (ps *pass) finish(firstLive bool) error {

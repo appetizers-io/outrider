@@ -152,3 +152,83 @@ func (c *Client) MyEyes(ctx context.Context, prs []Ref, reaction string, where [
 	}
 	return out
 }
+
+// reactedPages caps the reaction search: GitHub search stops at 1000 results.
+const reactedPages = 10
+
+// Reacted is an open PR found by the reaction search, with my reactions on
+// its description as config names (eyes, rocket, ...).
+type Reacted struct {
+	Involved
+	Reactions []string
+}
+
+// ReactedPRs are the open PRs of others in scope (a search qualifier such as
+// repo:owner/name or user:owner) whose description carries a reaction of
+// mine. A reaction creates no notification and no involvement, so this is
+// the only way to see it on a PR I have not touched otherwise. After an
+// error the hits of the pages before it are still returned.
+func (c *Client) ReactedPRs(ctx context.Context, scope, login string) ([]Reacted, error) {
+	type result struct {
+		Data struct {
+			Search struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []struct {
+					reactable
+					Number     int `json:"number"`
+					Repository *struct {
+						NameWithOwner string `json:"nameWithOwner"`
+					} `json:"repository"`
+					Author *User `json:"author"`
+				} `json:"nodes"`
+			} `json:"search"`
+		} `json:"data"`
+	}
+	names := map[string]string{}
+	for name, content := range ReactionContent {
+		names[content] = name
+	}
+	// reactions:>0 keeps the result far below the search ceiling
+	args := fmt.Sprintf("query: %s, type: ISSUE, first: 100", quote("is:pr is:open archived:false reactions:>0 -author:"+login+" "+scope))
+	var out []Reacted
+	after := ""
+	for range reactedPages {
+		page := args
+		if after != "" {
+			page += ", after: " + quote(after)
+		}
+		query := fmt.Sprintf("query=query { search(%s) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number repository { nameWithOwner } author { login } %s } } } }", page, eyes)
+		res, err := JSON[result](ctx, c, "api", "graphql", "-f", query)
+		if err != nil {
+			return out, err
+		}
+		for _, n := range res.Data.Search.Nodes {
+			if n.Repository == nil || n.Number == 0 {
+				continue
+			}
+			var mine []string
+			for _, g := range n.ReactionGroups {
+				if name, ok := names[g.Content]; ok && g.ViewerHasReacted {
+					mine = append(mine, name)
+				}
+			}
+			if len(mine) == 0 {
+				continue
+			}
+			author := ""
+			if n.Author != nil {
+				author = n.Author.Login
+			}
+			out = append(out, Reacted{Involved: Involved{Repo: n.Repository.NameWithOwner, N: n.Number, Author: author}, Reactions: mine})
+		}
+		info := res.Data.Search.PageInfo
+		if !info.HasNextPage || info.EndCursor == "" {
+			return out, nil
+		}
+		after = info.EndCursor
+	}
+	return out, fmt.Errorf("stopped after %d pages; later PRs not searched", reactedPages)
+}

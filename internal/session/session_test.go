@@ -723,3 +723,40 @@ func TestWatcherEnvDropsTerminalAndOutriderVariables(t *testing.T) {
 	require.Nil(t, env)
 	require.Equal(t, "2", lookup([]string{"P=1", "Q=0", "P=2"}, "P"))
 }
+
+// An existing clean worktree is refreshed before the session starts: if that
+// fails, the session would review an old head, so the launch stays pending.
+// Local changes are kept as they are, without a checkout.
+func TestExistingWorktreeRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		launched     bool
+	}{
+		{name: "clean, checkout fails", launched: false},
+		{name: "local changes", status: " M main.go\n", launched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			l, c := newLauncher(t, "")
+			r.NoError(os.MkdirAll(filepath.Join(l.Root, "repos", "o__r"), 0o700))
+			r.NoError(os.MkdirAll(filepath.Join(l.Root, "worktrees", "o__r", "pr-1"), 0o700))
+			checkouts := 0
+			l.Run = func(ctx context.Context, cmd proc.Cmd) (proc.Result, error) {
+				switch strings.Join(cmd.Args[:min(3, len(cmd.Args))], " ") {
+				case "git status --porcelain":
+					return proc.Result{Stdout: tc.status}, nil
+				case "gh pr checkout":
+					checkouts++
+					return proc.Result{Code: 1}, &proc.Error{Args: cmd.Args, Code: 1, Stderr: "network down"}
+				}
+				return c.run(ctx, cmd)
+			}
+			r.Equal(tc.launched, l.Launch(t.Context(), Request{Repo: "o/r", N: 1, PR: pr("bob"), Trigger: "t"}))
+			r.Equal(!tc.launched, checkouts == 1)
+			if !tc.launched {
+				_, err := os.Stat(l.lock(t, 1))
+				r.ErrorIs(err, os.ErrNotExist)
+			}
+		})
+	}
+}

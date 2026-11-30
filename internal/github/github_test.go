@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -269,4 +270,109 @@ func TestSaveContextCapsEachFile(t *testing.T) {
 func TestSaveContextFailsWhenGitHubDoes(t *testing.T) {
 	c := fake(func([]string) (any, error) { return nil, errors.New("offline") })
 	require.Error(t, c.SaveContext(t.Context(), "o/r", 7, t.TempDir()))
+}
+
+// reactedNode is a search hit o/r#n by bob; mine are the reactions I left.
+func reactedNode(n int, mine ...string) map[string]any {
+	groups := []any{map[string]any{"content": "HEART", "viewerHasReacted": false}}
+	for _, x := range mine {
+		groups = append(groups, map[string]any{"content": x, "viewerHasReacted": true})
+	}
+	return map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": "o/r"}, "author": map[string]any{"login": "bob"}, "reactionGroups": groups}
+}
+
+func reactedPage(next bool, nodes ...map[string]any) map[string]any {
+	return map[string]any{"data": map[string]any{"search": map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": next, "endCursor": "c"}, "nodes": nodes}}}
+}
+
+func TestReactedPRs(t *testing.T) {
+	r := require.New(t)
+	pages := []map[string]any{
+		reactedPage(true, reactedNode(1, "ROCKET", "EYES"), reactedNode(2), reactedNode(3, "THUMBS_UP")),
+		reactedPage(false, reactedNode(4, "EYES")),
+	}
+	var queries []string
+	c := fake(func(args []string) (any, error) {
+		// GraphQL reads \u003e in a string as >
+		queries = append(queries, strings.ReplaceAll(args[len(args)-1], `\u003e`, ">"))
+		return pages[len(queries)-1], nil
+	})
+	got, err := c.ReactedPRs(t.Context(), "repo:o/r", "me")
+	r.NoError(err)
+	var keys []string
+	for _, x := range got {
+		keys = append(keys, fmt.Sprintf("%s#%d", x.Repo, x.N))
+	}
+	r.Equal([]string{"o/r#1", "o/r#3", "o/r#4"}, keys) // #2: none of mine
+	r.Equal("bob", got[0].Author)
+	r.ElementsMatch([]string{"rocket", "eyes"}, got[0].Reactions)
+	r.Equal([]string{"+1"}, got[1].Reactions)
+	r.Len(queries, 2)
+	r.Contains(queries[0], `search(query: "is:pr is:open archived:false reactions:>0 -author:me repo:o/r"`)
+	r.NotContains(queries[0], "after:")
+	r.Contains(queries[1], `after: "c"`)
+}
+
+func TestReactedPRsReturnsHitsBeforeAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pages int // pages that answer; the next one fails
+		next  bool
+		calls int
+		want  int
+	}{
+		{name: "first page fails", pages: 0, calls: 1, want: 0},
+		{name: "a later page fails", pages: 2, next: true, calls: 3, want: 2},
+		{name: "more than ten pages", pages: 100, next: true, calls: 10, want: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			c := fake(func([]string) (any, error) {
+				calls++
+				if calls > tc.pages {
+					return nil, errors.New("rate limited")
+				}
+				return reactedPage(tc.next, reactedNode(calls, "EYES")), nil
+			})
+			got, err := c.ReactedPRs(t.Context(), "user:o", "me")
+			require.Error(t, err)
+			require.Len(t, got, tc.want)
+			require.Equal(t, tc.calls, calls)
+		})
+	}
+}
+
+func TestCommitAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user any
+		want string
+	}{
+		{name: "linked", user: map[string]any{"login": "bob"}, want: "bob"},
+		{name: "no account", user: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query string
+			c := fake(func(args []string) (any, error) {
+				query = args[len(args)-1]
+				return map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{"author": map[string]any{"user": tc.user}}}}}, nil
+			})
+			got, err := c.CommitAuthor(t.Context(), "o/r", "abc123")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Contains(t, query, `repository(owner: "o", name: "r") { object(oid: "abc123")`)
+		})
+	}
+}
+
+// Without the head in the field list, gh leaves it out and no push is seen.
+func TestPRViewAsksForTheHead(t *testing.T) {
+	c := fake(func(args []string) (any, error) {
+		require.Contains(t, strings.Split(args[len(args)-1], ","), "headRefOid")
+		return map[string]any{"headRefOid": "abc123"}, nil
+	})
+	pr, err := c.PRView(t.Context(), "o/r", 7)
+	require.NoError(t, err)
+	require.Equal(t, "abc123", pr.HeadRefOid)
 }

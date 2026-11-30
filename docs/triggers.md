@@ -7,7 +7,7 @@ in brackets in a `matched` log line names the trigger.
 | Trigger | Fires on | Session covers | Log text |
 |---|---|---|---|
 | [Own PRs](#own-prs) | any notification on a PR you authored | the whole PR | `my PR notification (<reason>)` |
-| [👀 opt-in](#-opt-in) | your reaction on someone else's PR, then changes to its reviews and comments | the whole PR | `👀 opt-in (on review comment)`, then `review/discussion changed` |
+| [👀 opt-in](#-opt-in) | your reaction on someone else's PR, then changes to its reviews and comments and new pushes | the whole PR | `👀 opt-in (on review comment)`, then `review/discussion changed` or `new commits pushed` |
 | [Review replies](#review-replies) | a reply in a review thread you took part in | the replied threads | `reply to my review comment(s): <urls>` |
 | [@mentions](#mentions) | `@you` on someone else's PR | the mentioning comments | `@<login> mentioned: <urls>` |
 
@@ -41,7 +41,10 @@ recorded. Pass `--process-existing` to launch for them.
 React with 👀 to someone else's PR (its description, a comment, a review or an
 inline review comment) to opt it in. The first session starts without a launch
 check. After that outrider watches the PR and relaunches when its reviews or
-comments change. Remove the reaction to stop watching.
+comments change, or when someone else pushes new commits. A push always
+relaunches without the launch check, since there is no activity to judge.
+Pushes whose head commit is yours (with `ignore_own_activity`) or by an
+`ignore_authors` login stay quiet. Remove the reaction to stop watching.
 
 ```yaml
 triggers:
@@ -57,7 +60,11 @@ candidate_limit: 50   # most recent non-owned PRs checked for the reaction per p
 
 outrider finds candidate PRs in your notifications and with a search for open
 PRs that involve you or request your review, so a reaction on an older PR
-still counts.
+still counts. A reaction alone creates no notification and doesn't count as
+involvement, so outrider also searches the open PRs of the
+[included repos](configuration.md) for your reaction on the description. This
+works for exact `owner/repo` entries and `owner/*`. Other glob shapes and an
+empty include list rely on the first two sources only.
 
 ## Review replies
 
