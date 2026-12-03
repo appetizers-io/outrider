@@ -88,13 +88,16 @@ A pull request keeps one chat. When it moves on and a later snapshot starts a
 review, that chat is retargeted to the new snapshot's worktree and continues
 there, so the earlier review stays in context and the worktree of each review is
 kept for inspection. A new chat is created instead when the old one was closed,
-or when the Crew folder, reviewer or session trust for the repository changed.
+when Crew refuses to retarget it, or when the Crew folder, reviewer or session
+trust for the repository changed.
 
-An active session for the PR prevents a duplicate. Repeating an unchanged manual
-capture reuses its queue item; completed or failed work remains linked for explicit
-inspection/retry. If the session limit is reached, the item stays queued; start it
-from the queue when capacity is available (automatic scheduling still follows your
-configured rules). Preparation errors appear in the Review PR view and activity log.
+A pasted URL starts its session right away. When every session slot is busy, or
+an earlier session for the same PR is still running, the session waits with
+priority and starts by itself as soon as it can, ahead of automatic work and
+also while polling is inactive. Pasting a PR whose snapshot already had a
+finished, failed or stopped session starts a new one; pasting one whose session
+is still running points you to it instead. Preparation errors appear in the
+Review PR view and activity log.
 
 ## How the queue works
 
@@ -104,9 +107,12 @@ remain managed by Crew. Use the repository filter, open linked sessions, dismiss
 items, or clear pending work without deleting active work or history.
 
 Automatic sessions apply to new activity after enabling them. Existing backlog
-can be started manually. Outrider limits concurrency and prevents simultaneous
-sessions for the same PR. Closed or deleted incomplete sessions release capacity
-and require an explicit retry. Uncertain dispatches are not silently repeated.
+can be started manually with **Start session**; when no slot is free, it waits
+with priority like a pasted URL. Outrider limits concurrency and prevents
+simultaneous sessions for the same PR. A session that failed, stopped, or was
+closed before it finished releases its slot and offers **Retry session**. A
+session whose task may have reached Crew without confirmation is uncertain: it
+keeps its slot and is never repeated silently, and **Retry session** asks first.
 
 The sidebar badge counts unread Crew notifications, including starts and errors;
 the queue count represents pending PRs. Details are available in **Activity log**.

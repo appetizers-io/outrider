@@ -114,9 +114,16 @@ export function QueueEntry({
         ),
       ),
     !item.dismissed &&
+      data.priority?.includes(item.id) &&
+      h(
+        "p",
+        { role: "status" },
+        "Waiting for a free session slot. It starts automatically, ahead of automatic work.",
+      ),
+    !item.dismissed &&
+      !data.priority?.includes(item.id) &&
       data.config.validation_remotes?.[item.repo] &&
-      (!item.validation ||
-        (item.validation.status === "failed" && !item.validation.worktree)) &&
+      !item.validation &&
       h(
         "button",
         {
@@ -127,13 +134,23 @@ export function QueueEntry({
         "Start session",
       ),
     !item.dismissed &&
-      item.validation?.status === "stopped" &&
+      !data.priority?.includes(item.id) &&
+      data.config.validation_remotes?.[item.repo] &&
+      ["failed", "stopped", "uncertain"].includes(item.validation?.status) &&
       h(
         "button",
         {
           style: button,
-          disabled: busy || active,
-          onClick: () => action("/validate", { id: item.id, retry: true }),
+          disabled: busy,
+          onClick: () => {
+            if (
+              item.validation.status !== "uncertain" ||
+              window.confirm(
+                "Crew may still be running this session. Open its Crew chat first. Start a new session anyway?",
+              )
+            )
+              return action("/validate", { id: item.id, retry: true });
+          },
         },
         "Retry session",
       ),

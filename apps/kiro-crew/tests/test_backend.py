@@ -222,20 +222,135 @@ class InboxTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.inbox.request_manual({'url': url})
 
-    def test_manual_review_reuses_capture_and_honors_capacity(self):
-        item = self.inbox.items()[0]
-        self.inbox.config.update(repos=[item['repo']], folders={item['repo']: 'folder'}, validation_remotes={item['repo']: 'upstream'})
-        result = type('Result', (), {'returncode': 0, 'stdout': json.dumps({'id': item['id']})})()
+    def configure_sessions(self, maximum=1):
+        self.inbox.config.update(repos=['o/r'], folders={'o/r': 'folder'}, validation_remotes={'o/r': 'upstream'}, max_sessions=maximum)
+        started = []
+        self.validate = patch.object(self.inbox, 'validate_local', side_effect=lambda item, *a: started.append(item['id']))
+        self.validate.start()
+        self.addCleanup(self.validate.stop)
+        self.threads = patch.object(backend.threading, 'Thread', side_effect=lambda target, args, daemon: type('T', (), {'start': lambda s: target(*args)})())
+        self.threads.start()
+        self.addCleanup(self.threads.stop)
+        return started
+
+    def add_item(self, char, pr):
+        item_id = char * 64
+        backend.atomic_json(self.data / 'inbox/queue' / (item_id + '.json'), {'id': item_id, 'repo': 'o/r', 'pr': pr, 'created': '2026-01-0' + str(pr) + 'T00:00:00Z', 'prompt': ''})
+        return item_id
+
+    def capture(self, item_id, pr=1):
+        result = type('Result', (), {'returncode': 0, 'stdout': json.dumps({'id': item_id})})()
         self.inbox.runner = lambda *a, **kw: result
-        with patch.object(self.inbox, 'active_sessions', return_value=1), patch.object(self.inbox, 'request_validation') as start:
-            self.inbox.capture_manual(item['repo'], item['pr'], backend.scan_config(self.inbox.config))
-            self.assertEqual(self.inbox.manual['status'], 'queued')
-            start.assert_not_called()
-        self.inbox.validations[item['id']] = {'status': 'completed'}
-        with patch.object(self.inbox, 'request_validation') as start:
-            self.inbox.capture_manual(item['repo'], item['pr'], backend.scan_config(self.inbox.config))
-            self.assertEqual(self.inbox.manual['status'], 'existing')
-            start.assert_not_called()
+        self.inbox.capture_manual('o/r', pr, backend.scan_config(self.inbox.config))
+
+    def test_manual_review_starts_now_or_waits_with_priority(self):
+        started = self.configure_sessions()
+        busy = self.add_item('b', 2)
+        self.inbox.validations[busy] = {'status': 'started', 'repo': 'o/r', 'pr': 2, 'slot': 'chat'}
+        self.capture(self.item_id)
+        self.assertEqual(self.inbox.manual['status'], 'queued')
+        self.assertEqual(self.inbox.priority, [self.item_id])
+        self.assertEqual(json.loads((self.data / 'priority.json').read_text()), [self.item_id])
+        self.assertEqual(started, [])
+        # Polling paused does not hold an explicit request back, and a
+        # restarted backend still knows it is waiting.
+        self.inbox.set_paused(True)
+        backend.atomic_json(self.data / 'validations.json', self.inbox.validations)
+        restarted = backend.Inbox(self.data, self.gateway, self.agent)
+        restarted.config.update(self.inbox.config)
+        self.inbox = restarted
+        self.configure_sessions()
+        self.inbox.dispatch_priority()
+        self.assertEqual(self.inbox.priority, [self.item_id])
+        self.inbox.validations[busy]['status'] = 'completed'
+        self.inbox.dispatch_priority()
+        self.assertEqual(self.inbox.validations[self.item_id]['status'], 'preparing')
+        self.assertEqual(self.inbox.priority, [])
+        self.assertEqual(self.inbox.manual['status'], 'started')
+
+    def test_manual_review_replaces_an_ended_session_and_points_to_a_running_one(self):
+        started = self.configure_sessions()
+        for status in ['completed', 'failed', 'stopped']:
+            with self.subTest(status=status):
+                self.inbox.validations[self.item_id] = {'status': status, 'repo': 'o/r', 'pr': 1, 'worktree': '/w', 'slot': 'chat'}
+                self.capture(self.item_id)
+                self.assertEqual(self.inbox.manual['status'], 'started')
+                self.assertEqual(self.inbox.validations[self.item_id]['status'], 'preparing')
+                self.assertEqual(self.inbox.validations[self.item_id]['history'][-1]['status'], status)
+        self.inbox.validations[self.item_id] = {'status': 'started', 'repo': 'o/r', 'pr': 1, 'slot': 'chat'}
+        started.clear()
+        self.capture(self.item_id)
+        self.assertEqual(self.inbox.manual['status'], 'existing')
+        self.assertEqual(started, [])
+
+    def test_explicit_requests_start_before_automatic_work_in_order(self):
+        self.configure_sessions()
+        self.inbox.config.update(automatic_default=True, automatic_since={'o/r': '2020-01-01T00:00:00+00:00'})
+        running = self.add_item('b', 2)
+        first, second = self.add_item('c', 3), self.add_item('d', 4)
+        self.add_item('e', 5)  # automatic candidate
+        self.inbox.validations[running] = {'status': 'started', 'repo': 'o/r', 'pr': 2, 'slot': 'chat'}
+        self.assertEqual(self.inbox.request_validation(second, wait=True), 'queued')
+        self.assertEqual(self.inbox.request_validation(first, wait=True), 'queued')
+        self.inbox.validations[running]['status'] = 'completed'
+        self.inbox.dispatch_priority()
+        self.inbox.dispatch_automatic()
+        self.assertEqual([k for k, v in self.inbox.validations.items() if v['status'] == 'preparing'], [second])
+        self.assertEqual(self.inbox.priority, [first])
+
+    def test_a_waiting_request_for_a_busy_pr_lets_later_ones_start(self):
+        self.configure_sessions(maximum=2)
+        older = self.add_item('b', 1)
+        self.inbox.validations[older] = {'status': 'started', 'repo': 'o/r', 'pr': 1, 'slot': 'chat'}
+        other = self.add_item('c', 3)
+        self.assertEqual(self.inbox.request_validation(self.item_id, wait=True), 'queued')
+        self.inbox.priority.append(other)
+        self.inbox.dispatch_priority()
+        self.assertEqual(self.inbox.priority, [self.item_id])
+        self.assertEqual(self.inbox.validations[other]['status'], 'preparing')
+        with self.assertRaises(backend.Busy):
+            self.inbox.request_validation(self.item_id)
+
+    def test_dismissing_or_clearing_drops_a_waiting_request(self):
+        self.configure_sessions(maximum=0)
+        self.assertEqual(self.inbox.request_validation(self.item_id, wait=True), 'queued')
+        self.inbox.dismiss(self.item_id)
+        self.assertEqual(self.inbox.priority, [])
+        other = self.add_item('b', 2)
+        self.inbox.request_validation(other, wait=True)
+        self.inbox.clear_queue()
+        self.assertEqual(self.inbox.priority, [])
+        self.assertEqual(json.loads((self.data / 'priority.json').read_text()), [])
+
+    def test_retry_replaces_a_stuck_session_and_reuses_its_slot(self):
+        started = self.configure_sessions()
+        for status in ['uncertain', 'failed', 'stopped']:
+            with self.subTest(status=status):
+                self.inbox.validations[self.item_id] = {'status': status, 'repo': 'o/r', 'pr': 1, 'worktree': '/w', 'slot': 'chat'}
+                with self.assertRaisesRegex(ValueError, 'already requested'):
+                    self.inbox.request_validation(self.item_id)
+                self.assertEqual(self.inbox.request_validation(self.item_id, retry=True), 'started')
+                self.assertEqual(self.inbox.validations[self.item_id]['attempt'], 2)
+        self.inbox.validations[self.item_id] = {'status': 'started', 'repo': 'o/r', 'pr': 1, 'slot': 'chat'}
+        with self.assertRaisesRegex(ValueError, 'already requested'):
+            self.inbox.request_validation(self.item_id, retry=True)
+        self.assertEqual(len(started), 3)
+
+    def test_restart_fails_sessions_that_never_got_a_chat(self):
+        error = 'Crew returned HTTP 403 at /api/chat/slots/outrider-local-x/project; check the app grant and gateway'
+        backend.atomic_json(self.data / 'validations.json', {
+            'a' * 64: {'status': 'uncertain', 'repo': 'o/r', 'pr': 1, 'worktree': '/w', 'error': error},
+            'b' * 64: {'status': 'preparing', 'repo': 'o/r', 'pr': 2},
+            'c' * 64: {'status': 'dispatching', 'repo': 'o/r', 'pr': 3},
+            'd' * 64: {'status': 'dispatching', 'repo': 'o/r', 'pr': 4, 'slot': 'chat'},
+            'e' * 64: {'status': 'uncertain', 'repo': 'o/r', 'pr': 5, 'slot': 'chat'},
+        })
+        restarted = backend.Inbox(self.data, self.gateway, self.agent)
+        statuses = {k[0]: v['status'] for k, v in restarted.validations.items()}
+        self.assertEqual(statuses, {'a': 'failed', 'b': 'failed', 'c': 'failed', 'd': 'uncertain', 'e': 'uncertain'})
+        self.assertEqual(restarted.validations['a' * 64]['error'], error)
+        self.assertEqual(restarted.active_sessions(), 2)
+        self.assertFalse(restarted.pr_active({'repo': 'o/r', 'pr': 1}))
 
     def test_add_repository_resolves_folder_remote_when_global_automatic_is_on(self):
         self.inbox.config = {'repos': [], 'interval': 60, 'automatic_default': True}
@@ -925,6 +1040,56 @@ class LocalValidationTest(unittest.TestCase):
         self.assertTrue(self.inbox.validations[self.item['id']]['session_missing'])
         message = next(payload for path, payload in self.calls if path == '/api/chat?ws=1')
         self.assertNotIn('already reviewed an earlier state', message['message'])
+
+    def test_a_chat_crew_refuses_to_retarget_is_replaced(self):
+        self.item['workflow'] = ''
+        self.inbox.validate_local(self.item, 'child', 'upstream', {})
+        item = self.later_snapshot()
+        gateway = self.gateway.call
+        def refused(path, payload=None):
+            if path == '/api/chat/slots/outrider-local-test/project' and not self.inbox.validations[item['id']].get('slot'):
+                self.calls.append((path, payload))
+                raise backend.GatewayRejected(403, path)
+            if path == '/api/chat/slots':
+                self.calls.append((path, payload))
+                return {'key': 'outrider-local-new'}
+            return gateway(path, payload)
+        self.gateway.call = refused
+        self.calls.clear()
+        self.inbox.validate_local(item, 'child', 'upstream', {})
+        record = self.inbox.validations[item['id']]
+        self.assertEqual(record['status'], 'started')
+        self.assertEqual(record['slot'], 'outrider-local-new')
+        # The chat may still exist, so its link stays.
+        self.assertNotIn('session_missing', self.inbox.validations[self.item['id']])
+        self.assertTrue(any('refused to continue' in e['message'] for e in self.inbox.events))
+        # The next snapshot continues the new chat, not the refused one.
+        self.assertEqual(self.inbox.continued_session(item, 'child', 'inherit', '')['slot'], 'outrider-local-new')
+
+    def test_only_an_unconfirmed_task_message_leaves_a_session_uncertain(self):
+        self.item['workflow'] = ''
+        gateway = self.gateway.call
+        for failing, error, expected in [
+            ('/api/chat/slots', TimeoutError('timeout'), 'failed'),
+            ('/project', backend.GatewayRejected(403, '/project'), 'failed'),
+            ('/project', backend.GatewayRejected(500, '/project'), 'failed'),
+            ('/api/chat?ws=1', backend.GatewayRejected(403, '/api/chat'), 'failed'),
+            ('/api/chat?ws=1', backend.GatewayRejected(408, '/api/chat'), 'uncertain'),
+            ('/api/chat?ws=1', backend.GatewayRejected(502, '/api/chat'), 'uncertain'),
+            ('/api/chat?ws=1', TimeoutError('timeout'), 'uncertain'),
+        ]:
+            with self.subTest(failing=failing, error=error):
+                self.inbox.validations.clear()
+                self.inbox.validations[self.item['id']] = {'status': 'preparing', 'repo': 'o/r', 'pr': 2}
+                def fail(path, payload=None, failing=failing, error=error):
+                    if path.endswith(failing):
+                        raise error
+                    return gateway(path, payload)
+                self.gateway.call = fail
+                self.inbox.validate_local(self.item, 'child', 'upstream', {})
+                record = self.inbox.validations[self.item['id']]
+                self.assertEqual(record['status'], expected)
+                self.assertEqual(self.inbox.active_sessions(), 1 if expected == 'uncertain' else 0)
 
     def test_a_session_is_never_continued_under_different_settings(self):
         self.item['workflow'] = ''
