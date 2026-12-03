@@ -28,6 +28,11 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # A base branch name, never starting with "-" so it cannot become a Git option.
 BRANCH = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._/-]{0,254}")
 ACTIVE = {"requested", "dispatching", "running"}
+# Local sessions that hold a session slot and their PR.
+VALIDATING = {'preparing', 'dispatching', 'started', 'uncertain'}
+# Local sessions an explicit retry may replace. An uncertain one may still be
+# running in Crew, so the queue asks before it retries one.
+RETRYABLE = {'failed', 'stopped', 'completed', 'uncertain'}
 MAX_POLL_FAILURES = 5
 # Agent configuration: instructions, MCP servers, hooks and subagents. Kiro
 # CLI loads workspace agents and MCP servers from the session's directory
@@ -46,6 +51,10 @@ class GatewayRejected(RuntimeError):
         self.status = status
         location = f" at {path.split('?')[0]}" if path else ""
         super().__init__(f"Crew returned HTTP {status}{location}; check the app grant and gateway")
+
+
+class Busy(ValueError):
+    """A session cannot start yet: no free slot, or its PR already has one."""
 
 
 def normalize_repo(value):
@@ -288,9 +297,16 @@ class Inbox:
         self.config = read_json(self.data / "settings.json", {"repos": [], "interval": 60})
         self.validations = read_json(self.data / "validations.json", {})
         for validation in self.validations.values():
-            if validation['status'] in {'preparing', 'dispatching'}:
-                validation.update(status='uncertain', error='Backend stopped during preparation or dispatch. Inspect the worktree and Crew chat before continuing.')
+            # A record without a chat never sent Crew a message: nothing can
+            # be running for it, so it is a plain failure the user can retry.
+            # Earlier versions recorded such failures as uncertain.
+            if validation['status'] in {'preparing', 'dispatching', 'uncertain'} and not validation.get('slot'):
+                validation.update(status='failed', error=validation.get('error') if validation['status'] == 'uncertain' else 'Backend stopped before the Crew session received its task. Retry the session.')
+            elif validation['status'] == 'dispatching':
+                validation.update(status='uncertain', error='Backend stopped while sending the task to Crew. Open the Crew chat before continuing.')
         atomic_json(self.data / 'validations.json', self.validations)
+        # Explicitly requested sessions waiting for a free slot, oldest first.
+        self.priority = [i for i in read_json(self.data / 'priority.json', []) if isinstance(i, str) and ID.fullmatch(i)]
         self.runs = read_json(self.data / "runs.json", {})
         for run in self.runs.values():
             if run["status"] == "dispatching":
@@ -332,11 +348,11 @@ class Inbox:
     def session_trust(self, repo):
         return self.config.get('session_trust', {}).get(repo, self.config.get('session_trust_default', 'inherit'))
 
-    def active_sessions(self):
-        return sum(r['status'] in ACTIVE or (r['status'] == 'uncertain' and not r.get('capacity_released')) for r in self.runs.values()) + sum(v['status'] in {'preparing', 'dispatching', 'started', 'uncertain'} for v in self.validations.values())
+    def active_sessions(self, exclude=None):
+        return sum(r['status'] in ACTIVE or (r['status'] == 'uncertain' and not r.get('capacity_released')) for r in self.runs.values()) + sum(v['status'] in VALIDATING for k, v in self.validations.items() if k != exclude)
 
-    def pr_active(self, item):
-        if any(v.get('repo') == item['repo'] and v.get('pr') == item['pr'] and v['status'] in {'preparing', 'dispatching', 'started', 'uncertain'} for v in self.validations.values()):
+    def pr_active(self, item, exclude=None):
+        if any(v.get('repo') == item['repo'] and v.get('pr') == item['pr'] and v['status'] in VALIDATING for k, v in self.validations.items() if k != exclude):
             return True
         for queued in self.items():
             run = self.runs.get(queued['id'], {})
@@ -620,30 +636,51 @@ class Inbox:
             raise ValueError('Git could not prepare the checkout (' + args[0] + '): ' + git_detail(result.stderr).rstrip('.') + '. Check the folder, remote and Git authentication.')
         return result.stdout.strip()
 
-    def request_validation(self, item_id, retry=False):
+    def request_validation(self, item_id, retry=False, wait=False):
+        """Start a local session for a queued item.
+
+        retry replaces a previous session of this snapshot that failed,
+        stopped, finished or is uncertain. With wait, a session that cannot
+        start yet, because every slot is busy or this PR already has a
+        session, waits with priority and starts as soon as it can. Returns
+        'started' or 'queued'.
+        """
         with self.lock:
             item = self.item(item_id)
             if item_id in self.dismissed:
                 raise ValueError('This queued item was dismissed')
             prior = self.validations.get(item_id, {})
-            if type(retry) is not bool:
-                raise ValueError('retry must be true or false')
-            retry_stopped = retry and prior.get('status') == 'stopped'
-            if prior and not retry_stopped and not (prior['status'] == 'failed' and not prior.get('worktree')):
+            if type(retry) is not bool or type(wait) is not bool:
+                raise ValueError('retry and wait must be true or false')
+            if prior and not (retry and prior['status'] in RETRYABLE) and not (prior['status'] == 'failed' and not prior.get('worktree')):
                 raise ValueError('Local validation already requested. Open its Crew chat; it is never automatically redispatched.')
-            if self.active_sessions() >= self.config.get('max_sessions', 1):
-                raise ValueError('Maximum active sessions reached')
-            if self.pr_active(item):
-                raise ValueError('A session for this PR is already active')
             folder = self.config.get('folders', {}).get(item['repo'])
             remote = self.config.get('validation_remotes', {}).get(item['repo'])
             if not folder or not remote:
                 raise ValueError('Configure a Crew folder and validation remote for this repository first')
+            # The session this one replaces gives its slot back.
+            busy = ''
+            if self.active_sessions(exclude=item_id) >= self.config.get('max_sessions', 1):
+                busy = 'Maximum active sessions reached'
+            elif self.pr_active(item, exclude=item_id):
+                busy = 'A session for this PR is already active'
+            if busy:
+                if not wait:
+                    raise Busy(busy)
+                if item_id not in self.priority:
+                    self.priority.append(item_id)
+                    atomic_json(self.data / 'priority.json', self.priority)
+                    self.log_event(f"Session queued with priority: {item['repo']}#{item['pr']} ({busy.lower()})")
+                return 'queued'
+            if item_id in self.priority:
+                self.priority.remove(item_id)
+                atomic_json(self.data / 'priority.json', self.priority)
             options = self.config.get('repo_settings', {}).get(item['repo'], {})
             history = prior.get('history', []) + ([{k: v for k, v in prior.items() if k != 'history'}] if prior else [])
             self.validations[item_id] = {'status': 'preparing', 'folder_id': folder, 'remote': remote, 'repo': item['repo'], 'pr': item['pr'], 'history': history, 'attempt': prior.get('attempt', 1) + 1 if prior else 1}
             atomic_json(self.data / 'validations.json', self.validations)
         threading.Thread(target=self.validate_local, args=(item, folder, remote, options), daemon=True).start()
+        return 'started'
 
     def session_prompt(self, item, options, remote, origin, branch):
         item = dict(item)
@@ -757,6 +794,7 @@ class Inbox:
 
     def validate_local(self, item, folder, remote, options):
         record = self.validations[item['id']]
+        sending = False
         def save(**values):
             with self.lock:
                 record.update(values)
@@ -843,15 +881,19 @@ class Inbox:
             if continued:
                 # Retargeting the chat is also the probe for a chat someone
                 # closed after its review finished: then start a new one.
+                # A chat Crew refuses to retarget (403) cannot be continued
+                # either; a new chat gets a project Crew does accept.
                 try:
                     project(continued['slot'])
                 except GatewayRejected as error:
-                    if error.status not in {404, 410}:
+                    if error.status not in {403, 404, 410}:
                         raise
-                    with self.lock:
-                        continued['session_missing'] = True
-                        atomic_json(self.data / 'validations.json', self.validations)
-                    self.log_event(f"{item['repo']}#{item['pr']}: the earlier Crew session is gone; starting a new one", 'warning')
+                    if error.status != 403:
+                        with self.lock:
+                            continued['session_missing'] = True
+                            atomic_json(self.data / 'validations.json', self.validations)
+                    reason = 'Crew refused to continue the earlier session' if error.status == 403 else 'the earlier Crew session is gone'
+                    self.log_event(f"{item['repo']}#{item['pr']}: {reason}; starting a new one", 'warning')
                     continued = None
             if continued:
                 key = continued['slot']
@@ -874,6 +916,7 @@ class Inbox:
                     self.gateway.call('/api/chat/mode', {'slot': key, 'mode': trust})
                 except GatewayRejected as error:
                     raise ValueError('Crew refused the session trust setting. Grant Outrider session approval in Crew or choose Inherit Crew, then continue in the created chat.') from error
+            sending = True
             response = self.gateway.call('/api/chat?ws=1', {'slot': key, 'message': prompt})
             if not response.get('ok'):
                 raise ValueError('Crew did not acknowledge the validation turn')
@@ -885,7 +928,11 @@ class Inbox:
                 self.log_event(f"Session started: {item['repo']}#{item['pr']} in {key}")
                 self.notify(item, 'Outrider session started', f"{item['repo']}#{item['pr']} — open its Crew folder to follow progress.")
         except Exception as error:
-            save(status='uncertain' if record['status'] == 'dispatching' else 'failed', error=str(error))
+            # Only the task message can leave a session running in Crew. A
+            # failure before it, or a request Crew rejected, is a plain
+            # failure the user can retry.
+            rejected = isinstance(error, GatewayRejected) and 400 <= error.status < 500 and error.status != 408
+            save(status='uncertain' if sending and not rejected else 'failed', error=str(error))
             self.log_event(f"Session {record['status']}: {item['repo']}#{item['pr']} — {error}", 'error')
             self.notify(item, 'Outrider session needs attention', f"{item['repo']}#{item['pr']} — check Outrider’s activity log.")
 
@@ -967,16 +1014,15 @@ class Inbox:
                 if item['id'] in self.dismissed:
                     del self.dismissed[item['id']]
                     atomic_json(self.data / 'dismissed.json', self.dismissed)
+                # A pasted URL asks for a review now: start it, or let it wait
+                # with priority for a free slot. A session of this snapshot
+                # that already ended is replaced.
                 previous = self.validations.get(item['id'], {})
-                if previous:
+                if previous.get('status') in VALIDATING:
                     self.manual.update(status='existing', id=item['id'])
-                elif self.pr_active(item):
-                    self.manual.update(status='queued', id=item['id'])
-                elif self.active_sessions() >= self.config.get('max_sessions', 1):
-                    self.manual.update(status='queued', id=item['id'])
                 else:
-                    self.request_validation(item['id'])
-                    self.manual.update(status='started', id=item['id'])
+                    outcome = self.request_validation(item['id'], retry=bool(previous), wait=True)
+                    self.manual.update(status=outcome, id=item['id'])
             self.log_event(f'Manual review {repo}#{number}: ' + self.manual['status'])
         except Exception as error:
             with self.lock:
@@ -994,7 +1040,7 @@ class Inbox:
         with self.lock:
             items = [{k: v for k, v in item.items() if k != "prompt"} | {"dismissed": item["id"] in self.dismissed, "validation": self.validations.get(item["id"]), "run": self.runs.get(item["id"], {"status": "pending"})} for item in self.items()]
             items.sort(key=lambda x: x["created"], reverse=True)
-            return {"manual": dict(self.manual), "config": self.config, "items": items, "scanning": self.scanning, "last_scan": self.last_scan, "error": self.error, "events": list(reversed(self.events)), "active_sessions": self.active_sessions(), "scan_partial": self.scan_partial, "scan_started": self.scan_started, "scan_requested": self.scan_requested, "next_scan": self.next_scan}
+            return {"manual": dict(self.manual), "priority": list(self.priority), "config": self.config, "items": items, "scanning": self.scanning, "last_scan": self.last_scan, "error": self.error, "events": list(reversed(self.events)), "active_sessions": self.active_sessions(), "scan_partial": self.scan_partial, "scan_started": self.scan_started, "scan_requested": self.scan_requested, "next_scan": self.next_scan}
 
     def item(self, item_id):
         if not ID.fullmatch(item_id):
@@ -1018,6 +1064,7 @@ class Inbox:
                 self.dismissed[key] = time.time()
                 count += 1
             atomic_json(self.data / 'dismissed.json', self.dismissed)
+            self.drop_priority(self.dismissed)
         self.log_event(f'Cleared {count} pending items' + (f' in {repo}' if repo else ''))
         return {'cleared': count}
 
@@ -1028,7 +1075,15 @@ class Inbox:
                 raise ValueError('Stop or resolve the active session in Crew before dismissing this item')
             self.dismissed[item_id] = time.time()
             atomic_json(self.data / 'dismissed.json', self.dismissed)
+            self.drop_priority({item_id})
         self.log_event(f"Dismissed queued work: {item['repo']}#{item['pr']}")
+
+    def drop_priority(self, ids):
+        with self.lock:
+            kept = [i for i in self.priority if i not in ids]
+            if kept != self.priority:
+                self.priority = kept
+                atomic_json(self.data / 'priority.json', self.priority)
 
     def request_review(self, item_id, retry=False):
         with self.lock:
@@ -1193,6 +1248,29 @@ class Inbox:
             atomic_json(self.data / 'validations.json', self.validations)
         self.log_event(f"Session stopped: {record.get('repo', '')}#{record.get('pr', '')} — {reason}", 'warning')
 
+    def dispatch_priority(self):
+        """Start explicitly requested sessions as slots free up, oldest
+        first and ahead of automatic work. Pausing polling does not hold
+        them back: someone asked for each of them."""
+        with self.lock:
+            waiting = list(self.priority)
+        for item_id in waiting:
+            with self.lock:
+                if self.active_sessions() >= self.config.get('max_sessions', 1):
+                    return
+            try:
+                self.request_validation(item_id, retry=True)
+            except Busy:
+                continue  # Its PR still has a session; a later request may fit.
+            except ValueError as error:
+                self.drop_priority({item_id})
+                self.log_event(f'Queued session dropped: {error}', 'warning')
+                continue
+            with self.lock:
+                if self.manual.get('id') == item_id and self.manual.get('status') == 'queued':
+                    self.manual['status'] = 'started'
+                    atomic_json(self.data / 'manual-request.json', self.manual)
+
     def dispatch_automatic(self):
         with self.lock:
             if self.config.get('paused'):
@@ -1244,6 +1322,7 @@ class Inbox:
                     threading.Thread(target=self.scan_background, daemon=True).start()
                 self.update_reviews()
                 self.track_validations()
+                self.dispatch_priority()
                 self.dispatch_automatic()
             except Exception as error:
                 with self.lock:
@@ -1386,7 +1465,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/validate':
                 if not isinstance(payload.get('id'), str):
                     raise ValueError('Review ID required')
-                inbox.request_validation(payload['id'], retry=payload.get('retry', False))
+                outcome = inbox.request_validation(payload['id'], retry=payload.get('retry', False), wait=True)
+                self.reply(202, {'ok': True, 'status': outcome})
+                return
             elif self.path == "/api/config":
                 inbox.configure(payload)
             elif self.path == '/api/polling':

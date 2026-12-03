@@ -49,6 +49,7 @@ const fixture = () => ({
 async function mount(data = fixture()) {
   const values = [],
     requests = [],
+    confirms = [],
     modules = new Map();
   let cursor = 0;
   const api = {
@@ -98,7 +99,7 @@ async function mount(data = fixture()) {
     setInterval,
     clearInterval,
     console,
-    window: { confirm: () => true },
+    window: { confirm: (message) => (confirms.push(message), true) },
     navigator: { clipboard: { writeText: async () => {} } },
   });
   for (const [name, exports] of [
@@ -158,7 +159,7 @@ async function mount(data = fixture()) {
     cursor = 0;
     return expand(modules.get(path.join(root, file)).namespace[name](props));
   }
-  return { controller, render, requests, data, renderView };
+  return { controller, render, requests, data, renderView, confirms };
 }
 function nodes(tree) {
   return tree.flatMap((n) =>
@@ -215,6 +216,43 @@ test("queue filters, session links and explicit retry preserve their actions", a
   assert.ok(
     nodes(tree).some((n) => n.props.href === "/chat?sid=session%2Fone"),
   );
+});
+
+test("every ended or stuck session can be started again", async () => {
+  const app = await mount();
+  app.controller().queue.setQueueRepo("o/r");
+  const buttons = () =>
+    nodes(app.render())
+      .filter((n) => n.type === "button")
+      .map((n) => text(n.children));
+  for (const [validation, expected] of [
+    [undefined, "Start session"],
+    [{ status: "failed", worktree: "/w" }, "Retry session"],
+    [{ status: "stopped" }, "Retry session"],
+    [{ status: "uncertain", worktree: "/w" }, "Retry session"],
+  ]) {
+    app.data.items[0].validation = validation;
+    assert.ok(buttons().includes(expected), JSON.stringify(validation));
+  }
+  // Retrying an uncertain session asks first: it may still be running.
+  const retry = nodes(app.render()).find(
+    (n) => n.type === "button" && text(n.children) === "Retry session",
+  );
+  await retry.props.onClick();
+  assert.equal(app.confirms.length, 1);
+  assert.equal(app.requests.at(-1).url, "/apps/outrider/api/validate");
+  assert.equal(app.requests.at(-1).payload.retry, true);
+  // Full capacity no longer disables starting; the request waits instead.
+  app.data.active_sessions = 3;
+  app.data.items[0].validation = undefined;
+  const start = nodes(app.render()).find(
+    (n) => n.type === "button" && text(n.children) === "Start session",
+  );
+  assert.ok(!start.props.disabled);
+  app.data.priority = ["a"];
+  const tree = app.render();
+  assert.ok(text(tree).includes("Waiting for a free session slot"));
+  assert.ok(!buttons().includes("Start session"));
 });
 
 test("global save does not persist unsaved repository drafts", async () => {

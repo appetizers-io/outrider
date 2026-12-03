@@ -59,9 +59,9 @@ export function ManualReviewView({ data, action, busy, setView }) {
             : job.status === "started"
               ? "Session requested. Follow preparation and progress in the queue."
               : job.status === "existing"
-                ? "This captured PR already has a session. Open it from the queue or use its explicit retry action."
+                ? "A session for this PR snapshot is already running. Open it from the queue."
                 : job.status === "queued"
-                  ? "Added to the queue. Start it from the queue when capacity is available; automatic starts follow your repository settings."
+                  ? "Every session slot is busy, or this PR's previous session is still running. It starts automatically as soon as one is free, ahead of automatic work."
                   : job.error,
         ),
         job.id &&
