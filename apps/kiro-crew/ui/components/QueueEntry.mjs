@@ -202,7 +202,7 @@ export function QueueEntry({
               item.validation.worktree,
           ),
         item.validation.cleanup_error &&
-          h("p", { role: "status" }, "Worktree kept: " + item.validation.cleanup_error),
+          h("p", { role: "status" }, "Cleanup failed: " + item.validation.cleanup_error),
         item.validation.tracking_error &&
           h("p", { role: "status" }, item.validation.tracking_error),
         item.validation.error &&

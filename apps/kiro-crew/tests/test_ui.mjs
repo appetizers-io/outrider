@@ -373,5 +373,5 @@ test("a queue entry says when its worktree was removed or kept", async () => {
   app.data.items[0].validation = { status: "stopped", worktree: "/w", cleaned: true };
   assert.ok(lines().includes("Worktree removed: /w"));
   app.data.items[0].validation = { status: "failed", worktree: "/w", cleanup_error: "the checkout has moved" };
-  assert.ok(lines().includes("Worktree kept: the checkout has moved"));
+  assert.ok(lines().includes("Cleanup failed: the checkout has moved"));
 });

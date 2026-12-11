@@ -1260,14 +1260,23 @@ class Inbox:
         confirmed by two probes at least one polling interval apart, so a
         gateway still restoring its sessions does not cost a review its tree."""
         with self.lock:
-            entries = [entry for record in self.validations.values() for entry in [record, *record.get('history', [])]
-                       if entry.get('worktree') and not entry.get('cleaned') and entry.get('cleanup_attempts', 0) < CLEANUP_ATTEMPTS and entry.get('status') not in VALIDATING]
-        probes, removed, now = 0, 0, time.time()
+            entries = []
+            for record in self.validations.values():
+                # A retried attempt in history is over whatever status it kept; the current record must be.
+                for entry in [*record.get('history', []), *([record] if record.get('status') not in VALIDATING else [])]:
+                    if entry.get('worktree') and not entry.get('cleaned') and entry.get('cleanup_attempts', 0) < CLEANUP_ATTEMPTS:
+                        entries.append(entry)
+            # Least recently probed first, so a run of open chats never starves the rest.
+            entries.sort(key=lambda entry: entry.get('probed_at', 0))
+        probes, removed = 0, 0
         for entry in entries:
             if entry.get('slot'):
                 if probes >= CLEANUP_PROBES:
                     continue
                 probes += 1
+                now = time.time()
+                with self.lock:
+                    entry['probed_at'] = now
                 try:
                     self.gateway.call('/api/chat/slots/' + quote(entry['slot'], safe='') + '?limit=1')
                     with self.lock:
@@ -1299,26 +1308,26 @@ class Inbox:
                 raise ValueError('not a review worktree Outrider created')
             if Path(self.git(root, 'rev-parse', '--show-toplevel')).resolve() != root.resolve():
                 raise ValueError('the checkout has moved')
-            registered = [line[len('worktree '):] for line in self.git(root, 'worktree', 'list', '--porcelain', '-z').split('\0') if line.startswith('worktree ')]
-            if any(Path(path).resolve() == worktree.resolve() for path in registered):
-                if worktree.is_dir():
-                    self.git(root, 'worktree', 'remove', '--force', str(worktree))
-                else:
-                    self.git(root, 'worktree', 'prune')  # the directory is already gone
-            elif worktree.exists():
-                raise ValueError('the directory is not a registered worktree')
+            if not entry.get('worktree_removed'):
+                registered = [line[len('worktree '):] for line in self.git(root, 'worktree', 'list', '--porcelain', '-z').split('\0') if line.startswith('worktree ')]
+                if any(Path(path).resolve() == worktree.resolve() for path in registered):
+                    if worktree.is_dir():
+                        self.git(root, 'worktree', 'remove', '--force', str(worktree))
+                    else:
+                        self.git(root, 'worktree', 'prune')  # the directory is already gone
+                elif worktree.exists():
+                    raise ValueError('the directory is not a registered worktree')
+                with self.lock:
+                    entry['worktree_removed'] = True
             branch = 'review/' + name
-            try:
-                self.git(root, 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch)
-            except ValueError:
-                branch = ''
-            if branch:
+            # for-each-ref lists a present ref and prints nothing for an absent one; any other outcome is an error.
+            if self.git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/' + branch):
                 self.git(root, 'branch', '-D', branch)
         except ValueError as error:
             with self.lock:
                 entry['cleanup_attempts'] = entry.get('cleanup_attempts', 0) + 1
                 entry['cleanup_error'] = str(error)
-            self.log_event(f'Review worktree kept: {worktree} — {error}', 'warning')
+            self.log_event(f'Review cleanup failed: {worktree} — {error}', 'warning')
             return 0
         with self.lock:
             entry.update(cleaned=True, cleaned_at=time.time())
