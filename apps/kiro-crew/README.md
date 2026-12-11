@@ -124,9 +124,13 @@ Local reviews use an isolated worktree under the selected checkout's
 Outrider checks that the selected remote matches the watched repository and that
 the PR head is still current before launching.
 
-Each review keeps its worktree and its `review/outrider-…` branch after the
-session ends, so you can inspect what ran; the fetch refs are deleted once the
-branch exists. Remove the ones you no longer need with
+Each review keeps its worktree and its `review/outrider-…` branch while its
+Crew chat exists, so you can inspect what ran; the fetch refs are deleted once
+the branch exists. Once you close the chat in Crew, Outrider removes both after
+two probes, at least one polling interval apart, confirm the chat is gone. A
+session that never got a chat loses its worktree on the next sweep. The queue
+entry says when a worktree was removed; if cleanup fails three times, the entry
+shows why and whatever is left stays for you to remove with
 `git worktree remove <path>` and `git branch -D review/outrider-…`.
 
 Sessions receive PR metadata, trigger and comment scope, ownership rules, and the

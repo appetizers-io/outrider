@@ -871,6 +871,104 @@ class InboxTest(unittest.TestCase):
         self.assertFalse(self.inbox.scanning)
         self.assertEqual(len(self.inbox.items()), 1)
 
+    def test_closed_chat_cleanup_needs_two_probes_an_interval_apart(self):
+        self.inbox.config['interval'] = 60
+        self.inbox.validations[self.item_id] = {'status': 'completed', 'slot': 'closed', 'worktree': '/retained'}
+        def missing(*args):
+            raise backend.GatewayRejected(404)
+        self.gateway.call = missing
+        with patch.object(self.inbox, 'remove_review', return_value=1) as remove:
+            self.inbox.cleanup_closed()
+            record = self.inbox.validations[self.item_id]
+            remove.assert_not_called()
+            self.assertIn('missing_seen', record)
+            record['missing_seen'] -= 61
+            self.inbox.cleanup_closed()
+            remove.assert_called_once_with(record)
+        self.assertIn('missing_seen', backend.read_json(self.data / 'validations.json', {})[self.item_id])
+
+    def test_open_or_unreachable_chat_keeps_the_worktree(self):
+        self.inbox.validations[self.item_id] = {'status': 'completed', 'slot': 'open', 'worktree': '/retained', 'missing_seen': 1}
+        with patch.object(self.inbox, 'remove_review') as remove:
+            self.gateway.call = lambda *a: {'running': False, 'queue': [], 'messages': []}
+            self.inbox.cleanup_closed()
+            self.assertNotIn('missing_seen', self.inbox.validations[self.item_id])
+            for error in (backend.GatewayRejected(403), backend.GatewayRejected(500), TimeoutError()):
+                with patch.object(self.gateway, 'call', side_effect=error):
+                    self.inbox.cleanup_closed()
+                self.assertNotIn('missing_seen', self.inbox.validations[self.item_id])
+            remove.assert_not_called()
+
+    def test_cleanup_skips_live_cleaned_and_given_up_entries_and_covers_history(self):
+        self.inbox.validations.update({
+            'live': {'status': 'started', 'slot': 'a', 'worktree': '/a'},
+            'done': {'status': 'completed', 'slot': 'b', 'worktree': '/b', 'cleaned': True},
+            'stuck': {'status': 'failed', 'worktree': '/c', 'cleanup_attempts': backend.CLEANUP_ATTEMPTS},
+            # A retried attempt keeps the status it had, uncertain included; it is still over.
+            'never': {'status': 'failed', 'worktree': '/d', 'history': [{'status': 'uncertain', 'worktree': '/e'}]},
+        })
+        with patch.object(self.inbox, 'remove_review', return_value=1) as remove, patch.object(self.gateway, 'call') as call:
+            self.inbox.cleanup_closed()
+        call.assert_not_called()
+        self.assertEqual([entry['worktree'] for (entry,), _ in remove.call_args_list], ['/e', '/d'])
+        self.assertEqual(self.inbox.events[-1]['message'], 'Removed 2 review worktree(s) whose Crew chat is closed')
+
+    def test_probes_rotate_through_open_chats(self):
+        for i in range(backend.CLEANUP_PROBES + 1):
+            self.inbox.validations[str(i)] = {'status': 'completed', 'slot': 'open-' + str(i), 'worktree': '/w' + str(i)}
+        probed = []
+        self.gateway.call = lambda path, payload=None: probed.append(path) or {'running': False, 'queue': [], 'messages': []}
+        self.inbox.cleanup_closed()
+        self.assertEqual(len(probed), backend.CLEANUP_PROBES)
+        self.assertNotIn('probed_at', self.inbox.validations[str(backend.CLEANUP_PROBES)])
+        self.inbox.cleanup_closed()
+        self.assertIn('open-' + str(backend.CLEANUP_PROBES), probed[backend.CLEANUP_PROBES])
+
+    def test_remove_review_only_touches_outrider_worktrees(self):
+        entry = {'status': 'failed', 'worktree': str(self.data / 'elsewhere')}
+        with patch.object(self.inbox, 'git') as git:
+            self.assertEqual(self.inbox.remove_review(entry), 0)
+        git.assert_not_called()
+        self.assertEqual(entry['cleanup_attempts'], 1)
+        self.assertIn('not a review worktree', entry['cleanup_error'])
+        self.assertNotIn('cleaned', entry)
+
+    def test_remove_review_removes_worktree_and_branch(self):
+        root = self.data / 'checkout'
+        root.mkdir()
+        git = lambda *args: self.inbox.git(root, *args)
+        git('init', '-q', '-b', 'main')
+        git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init')
+        names = ['outrider-' + c * 24 for c in 'abc']
+        for name in names:
+            git('worktree', 'add', '-q', '-b', 'review/' + name, str(root / '.claude/worktrees' / name), 'main')
+        backend.shutil.rmtree(root / '.claude/worktrees' / names[1])  # removed by hand already
+        # A branch that cannot be deleted yet: the worktree is gone, the entry says so, and the branch waits for the next try.
+        locked = {'status': 'failed', 'worktree': str(root / '.claude/worktrees' / names[2])}
+        real = self.inbox.git
+        def refuse_branch(cwd, *args, **kwargs):
+            if args[:2] == ('branch', '-D'):
+                raise ValueError('Git could not prepare the checkout (branch): ref lock')
+            return real(cwd, *args, **kwargs)
+        with patch.object(self.inbox, 'git', side_effect=refuse_branch):
+            self.assertEqual(self.inbox.remove_review(locked), 0)
+        self.assertTrue(locked['worktree_removed'])
+        self.assertNotIn('cleaned', locked)
+        self.assertIn('ref lock', locked['cleanup_error'])
+        self.assertFalse((root / '.claude/worktrees' / names[2]).exists())
+        self.assertIn('review/' + names[2], git('branch', '--list', 'review/*'))
+        entries = [locked] + [{'status': 'failed', 'worktree': str(root / '.claude/worktrees' / name)} for name in names[:2]]
+        for entry in entries:
+            self.assertEqual(self.inbox.remove_review(entry), 1, entry['worktree'])
+            self.assertTrue(entry['cleaned'])
+            self.assertNotIn('cleanup_error', entry)
+        for name in names:
+            self.assertFalse((root / '.claude/worktrees' / name).exists())
+            self.assertNotIn(name, git('worktree', 'list'))
+        self.assertEqual(git('branch', '--list', 'review/*'), '')
+        # A second removal of the same entry is harmless: nothing is left to remove.
+        self.assertEqual(self.inbox.remove_review(entries[-1]), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -34,6 +34,11 @@ VALIDATING = {'preparing', 'dispatching', 'started', 'uncertain'}
 # running in Crew, so the queue asks before it retries one.
 RETRYABLE = {'failed', 'stopped', 'completed', 'uncertain'}
 MAX_POLL_FAILURES = 5
+# A worktree Outrider created for a review; nothing else is ever removed.
+REVIEW_WORKTREE = re.compile(r'outrider-[0-9a-f]{24}(?:-retry-[1-9][0-9]*)?')
+# Closed-chat probes per sweep, so a long backlog never floods the gateway.
+CLEANUP_PROBES = 25
+CLEANUP_ATTEMPTS = 3
 # Agent configuration: instructions, MCP servers, hooks and subagents. Kiro
 # CLI loads workspace agents and MCP servers from the session's directory
 # before it reads any task text, and an MCP server starts outside tool
@@ -325,6 +330,7 @@ class Inbox:
         self.scan_inflight = False
         self.scan_started = None
         self.next_scan = None
+        self.next_cleanup = 0.0
         scan_state = read_json(self.data / 'scan-status.json', {})
         self.last_scan = scan_state.get('last_scan')
         self.error = scan_state.get('error', '')
@@ -1248,6 +1254,86 @@ class Inbox:
             atomic_json(self.data / 'validations.json', self.validations)
         self.log_event(f"Session stopped: {record.get('repo', '')}#{record.get('pr', '')} — {reason}", 'warning')
 
+    def cleanup_closed(self):
+        """Remove the worktree and branch of a review whose Crew chat is gone.
+        A chat that still exists keeps them for inspection. A missing chat is
+        confirmed by two probes at least one polling interval apart, so a
+        gateway still restoring its sessions does not cost a review its tree."""
+        with self.lock:
+            entries = []
+            for record in self.validations.values():
+                # A retried attempt in history is over whatever status it kept; the current record must be.
+                for entry in [*record.get('history', []), *([record] if record.get('status') not in VALIDATING else [])]:
+                    if entry.get('worktree') and not entry.get('cleaned') and entry.get('cleanup_attempts', 0) < CLEANUP_ATTEMPTS:
+                        entries.append(entry)
+            # Least recently probed first, so a run of open chats never starves the rest.
+            entries.sort(key=lambda entry: entry.get('probed_at', 0))
+        probes, removed = 0, 0
+        for entry in entries:
+            if entry.get('slot'):
+                if probes >= CLEANUP_PROBES:
+                    continue
+                probes += 1
+                now = time.time()
+                with self.lock:
+                    entry['probed_at'] = now
+                try:
+                    self.gateway.call('/api/chat/slots/' + quote(entry['slot'], safe='') + '?limit=1')
+                    with self.lock:
+                        entry.pop('missing_seen', None)
+                    continue
+                except GatewayRejected as error:
+                    if error.status not in {404, 410}:
+                        continue
+                except Exception:
+                    continue
+                with self.lock:
+                    seen = entry.setdefault('missing_seen', now)
+                if now - seen < self.config['interval']:
+                    continue
+            removed += self.remove_review(entry)
+        if entries:
+            with self.lock:
+                atomic_json(self.data / 'validations.json', self.validations)
+        if removed:
+            self.log_event(f'Removed {removed} review worktree(s) whose Crew chat is closed')
+
+    def remove_review(self, entry):
+        """Remove one review worktree and its branch. Only a path Outrider
+        created under a checkout's .claude/worktrees qualifies."""
+        worktree = Path(entry['worktree'])
+        root, name = worktree.parent.parent.parent, worktree.name
+        try:
+            if worktree.parent.name != 'worktrees' or worktree.parent.parent.name != '.claude' or not REVIEW_WORKTREE.fullmatch(name):
+                raise ValueError('not a review worktree Outrider created')
+            if Path(self.git(root, 'rev-parse', '--show-toplevel')).resolve() != root.resolve():
+                raise ValueError('the checkout has moved')
+            if not entry.get('worktree_removed'):
+                registered = [line[len('worktree '):] for line in self.git(root, 'worktree', 'list', '--porcelain', '-z').split('\0') if line.startswith('worktree ')]
+                if any(Path(path).resolve() == worktree.resolve() for path in registered):
+                    if worktree.is_dir():
+                        self.git(root, 'worktree', 'remove', '--force', str(worktree))
+                    else:
+                        self.git(root, 'worktree', 'prune')  # the directory is already gone
+                elif worktree.exists():
+                    raise ValueError('the directory is not a registered worktree')
+                with self.lock:
+                    entry['worktree_removed'] = True
+            branch = 'review/' + name
+            # for-each-ref lists a present ref and prints nothing for an absent one; any other outcome is an error.
+            if self.git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/' + branch):
+                self.git(root, 'branch', '-D', branch)
+        except ValueError as error:
+            with self.lock:
+                entry['cleanup_attempts'] = entry.get('cleanup_attempts', 0) + 1
+                entry['cleanup_error'] = str(error)
+            self.log_event(f'Review cleanup failed: {worktree} — {error}', 'warning')
+            return 0
+        with self.lock:
+            entry.update(cleaned=True, cleaned_at=time.time())
+            entry.pop('cleanup_error', None)
+        return 1
+
     def dispatch_priority(self):
         """Start explicitly requested sessions as slots free up, oldest
         first and ahead of automatic work. Pausing polling does not hold
@@ -1322,6 +1408,9 @@ class Inbox:
                     threading.Thread(target=self.scan_background, daemon=True).start()
                 self.update_reviews()
                 self.track_validations()
+                if time.time() >= self.next_cleanup:
+                    self.next_cleanup = time.time() + self.config['interval']
+                    self.cleanup_closed()
                 self.dispatch_priority()
                 self.dispatch_automatic()
             except Exception as error:
