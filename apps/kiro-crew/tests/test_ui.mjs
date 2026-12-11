@@ -360,3 +360,18 @@ test("wizard preview never saves progress or starts polling", async () => {
   }
   assert.equal(done, true);
 });
+
+test("a queue entry says when its worktree was removed or kept", async () => {
+  const app = await mount();
+  app.controller().queue.setQueueRepo("o/r");
+  const lines = () =>
+    nodes(app.render())
+      .filter((n) => n.type === "p")
+      .map((n) => text(n.children));
+  app.data.items[0].validation = { status: "stopped", worktree: "/w" };
+  assert.ok(lines().includes("Worktree: /w"));
+  app.data.items[0].validation = { status: "stopped", worktree: "/w", cleaned: true };
+  assert.ok(lines().includes("Worktree removed: /w"));
+  app.data.items[0].validation = { status: "failed", worktree: "/w", cleanup_error: "the checkout has moved" };
+  assert.ok(lines().includes("Worktree kept: the checkout has moved"));
+});
