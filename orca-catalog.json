@@ -13,13 +13,13 @@
       "source": {
         "kind": "git",
         "url": "https://github.com/appetizers-io/outrider",
-        "ref": "main",
+        "ref": "v0.4.0",
         "path": "apps/orca"
       },
       "releases": [
         {
           "version": "0.1.0",
-          "commit": "ddad1092c3ce17f3d16e6818775c9388ae791130",
+          "commit": "632fb143916215f1a57ad5040a3f27a9a415dc8e",
           "contentHash": "ddfad504584e9a4ce61552199a0f998659547517c871838d95f4f8504cbbe514",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.276",
