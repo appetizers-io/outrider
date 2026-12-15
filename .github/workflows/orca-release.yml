@@ -1,0 +1,120 @@
+name: Publish Orca plugin
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published CLI release tag (for example v0.4.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_call' || github.ref == 'refs/heads/main'
+    concurrency:
+      group: outrider-orca-publication
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Validate release tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::invalid release version: $VERSION"; exit 1 ;;
+          esac
+      - name: Checkout released tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Orca CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/orca"
+          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --dir "$RUNNER_TEMP/orca"
+          dpkg-deb -x "$RUNNER_TEMP/orca"/orca-ide_*_amd64.deb "$RUNNER_TEMP/orca/root"
+          ORCA_BIN=$(find "$RUNNER_TEMP/orca/root" -type f \( -name orca-ide -o -name orca \) -path '*/bin/*' | head -n 1)
+          if [ -z "$ORCA_BIN" ]; then
+            echo "::error::Could not locate orca CLI inside orca-ide_*_amd64.deb"
+            exit 1
+          fi
+          chmod +x "$ORCA_BIN"
+          echo "ORCA_BIN=$ORCA_BIN" >> "$GITHUB_ENV"
+      - name: Validate, check, test, and generate release entry for tag
+        run: |
+          "$ORCA_BIN" plugin validate apps/orca --json
+          "$ORCA_BIN" plugin check apps/orca --json
+          "$ORCA_BIN" plugin test apps/orca --json
+          "$ORCA_BIN" plugin release-entry apps/orca --json > "$RUNNER_TEMP/orca-release-entry.json"
+      - name: Checkout main for catalog update PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: catalog-source
+          persist-credentials: false
+      - name: Update orca-catalog.json and plugin version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          tag = os.environ['VERSION']
+          semver = tag[1:]
+          rel = json.loads(Path(os.environ['RUNNER_TEMP'], 'orca-release-entry.json').read_text())
+          if not rel.get('ok'):
+              raise SystemExit(f"release-entry failed: {rel}")
+          entry = rel['result']['entry']
+
+          root = Path('catalog-source')
+          manifest_path = root / 'apps/orca/orca-plugin.json'
+          manifest = json.loads(manifest_path.read_text())
+          def parts(v):
+              return tuple(int(p) for p in v.split('-')[0].split('.'))
+          if parts(manifest['version']) > parts(semver):
+              raise SystemExit(f"Refusing to downgrade Orca plugin from {manifest['version']} to {semver}")
+          manifest['version'] = semver
+          manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+          cat_path = root / 'orca-catalog.json'
+          cat = json.loads(cat_path.read_text())
+          plugin = cat['plugins'][0]
+          plugin['source']['ref'] = tag
+          existing = [r for r in plugin.get('releases', []) if r.get('version') != entry.get('version') and r.get('commit') != entry.get('commit')]
+          plugin['releases'] = [entry, *existing]
+          cat_path.write_text(json.dumps(cat, indent=2) + '\n')
+          PY
+          "$ORCA_BIN" plugin validate catalog-source/orca-catalog.json --json
+      - name: Open Orca catalog update PR
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          path: catalog-source
+          base: main
+          branch: chore/orca-release-${{ inputs.version }}
+          sign-commits: true
+          add-paths: |
+            apps/orca/orca-plugin.json
+            orca-catalog.json
+          commit-message: 'chore(orca): publish catalog release ${{ inputs.version }}'
+          title: 'chore(orca): publish catalog release ${{ inputs.version }}'
+          body: |
+            Pin `orca-catalog.json` to the tagged release `${{ inputs.version }}` (exact commit and content hash from `orca plugin release-entry`) and align `apps/orca/orca-plugin.json` to `${{ inputs.version }}`.
+
+            Review and merge this PR to publish the release in the monorepo Orca catalog. GitHub's default workflow token does not trigger PR CI; close and reopen this PR as a maintainer to run the required checks before merging.
