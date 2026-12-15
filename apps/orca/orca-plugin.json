@@ -19,7 +19,15 @@
   "screenshots": [
     {
       "path": "assets/screenshots/queue.png",
-      "alt": "Outrider sidebar panel in Orca showing the PR review queue, controls, and tabs"
+      "alt": "Outrider PR review queue in Orca with active session and pending reviews"
+    },
+    {
+      "path": "assets/screenshots/repos.png",
+      "alt": "Outrider repository configuration with Group assignment, Orca project mapping, and Form/YAML workflow editor"
+    },
+    {
+      "path": "assets/screenshots/settings.png",
+      "alt": "Outrider Settings tab with global plugin settings, global workflows, and named workflow groups"
     }
   ],
   "engines": {

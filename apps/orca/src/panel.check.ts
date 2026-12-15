@@ -4,21 +4,21 @@ import type { OutriderSnapshot } from './protocol'
 
 const baseSnapshot: OutriderSnapshot = {
   config: {
-    repos: ['appetizers-io/outrider', 'open-component-model/ocm'],
+    repos: ['acme/payments-api', 'acme/web-app'],
     paused: false,
-    projectIds: { 'appetizers-io/outrider': 'proj-1' },
-    remotes: { 'appetizers-io/outrider': 'origin' },
+    projectIds: { 'acme/payments-api': 'proj-1' },
+    remotes: { 'acme/payments-api': 'origin' },
     repoSettings: {
-      'appetizers-io/outrider': {
+      'acme/payments-api': {
         triggers: {
           own_prs: { enabled: true },
           opt_in: { enabled: true, reaction: 'rocket' }
         }
       }
     },
-    automatic: { 'appetizers-io/outrider': true },
+    automatic: { 'acme/payments-api': true },
     automaticSince: {},
-    repoAgents: { 'appetizers-io/outrider': 'codex' },
+    repoAgents: { 'acme/payments-api': 'codex' },
     globalSettings: {
       triggers: {
         own_prs: { enabled: true },
@@ -35,14 +35,14 @@ const baseSnapshot: OutriderSnapshot = {
       ]
     },
     groups: {
-      OCM: {
+      Backend: {
         automatic: false,
         agent: 'claude',
         settings: {
           triggers: { opt_in: { enabled: true, reaction: 'eyes' } },
           workflows: [
             {
-              name: 'ocm-review',
+              name: 'backend-review',
               on: 'discussions_resolved',
               steps: ['Verify all threads are resolved.']
             }
@@ -51,7 +51,7 @@ const baseSnapshot: OutriderSnapshot = {
       }
     },
     repoGroups: {
-      'open-component-model/ocm': 'OCM'
+      'acme/web-app': 'Backend'
     }
   },
   items: [],
@@ -79,19 +79,19 @@ const baseSnapshot: OutriderSnapshot = {
   projects: [
     {
       id: 'proj-1',
-      name: 'outrider',
+      name: 'payments-api',
       kind: 'git',
       hostId: 'local',
-      path: '/tmp/outrider',
-      remotes: [{ name: 'origin', repo: 'appetizers-io/outrider' }]
+      path: '/tmp/payments-api',
+      remotes: [{ name: 'origin', repo: 'acme/payments-api' }]
     },
     {
       id: 'proj-2',
-      name: 'ocm-folder',
+      name: 'web-app',
       kind: 'folder',
       hostId: 'local',
-      path: '/tmp/ocm',
-      remotes: [{ name: 'upstream', repo: 'open-component-model/ocm' }]
+      path: '/tmp/web-app',
+      remotes: [{ name: 'upstream', repo: 'acme/web-app' }]
     }
   ]
 }
@@ -113,21 +113,21 @@ export default defineCheck({
         items: [
           {
             id: 'a'.repeat(64),
-            repo: 'appetizers-io/outrider',
+            repo: 'acme/payments-api',
             pr: 42,
-            title: 'Add native Orca plugin support',
-            url: 'https://github.com/appetizers-io/outrider/pull/42',
+            title: 'Add idempotency key validation for webhook retries',
+            url: 'https://github.com/acme/payments-api/pull/42',
             head: 'b'.repeat(40),
             trigger: 'opt-in reaction',
             created: '2026-12-15T08:00:00Z',
             session: {
               itemId: 'a'.repeat(64),
-              repo: 'appetizers-io/outrider',
+              repo: 'acme/payments-api',
               pr: 42,
-              title: 'Add native Orca plugin support',
+              title: 'Add idempotency key validation for webhook retries',
               head: 'b'.repeat(40),
               status: 'running',
-              agent: 'claude',
+              agent: 'antigravity',
               workspaceId: 'ws-42',
               terminalId: 'term-42',
               startedAt: 1_700_000_000_000,
@@ -137,10 +137,10 @@ export default defineCheck({
           },
           {
             id: 'c'.repeat(64),
-            repo: 'open-component-model/ocm',
-            pr: 43,
-            title: 'Fix concurrency limit handling',
-            url: 'https://github.com/open-component-model/ocm/pull/43',
+            repo: 'acme/web-app',
+            pr: 118,
+            title: 'Fix race condition in checkout state machine',
+            url: 'https://github.com/acme/web-app/pull/118',
             head: 'd'.repeat(40),
             trigger: 'review reply',
             created: '2026-12-15T08:30:00Z',
