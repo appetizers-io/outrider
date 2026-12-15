@@ -106,3 +106,12 @@ jobs:
     uses: ./.github/workflows/crew-release.yml
     with:
       version: ${{ needs.release.outputs.version }}
+
+  orca:
+    needs: release
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/orca-release.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
