@@ -15,10 +15,19 @@ Native [Orca](https://www.onorca.dev) plugin for [Outrider](https://github.com/a
 ## Prerequisites
 
 - [Orca](https://www.onorca.dev) `>= 1.4.276` with Plugins enabled (**Settings → Plugins**)
-- `outrider` Go CLI installed on `PATH` or `~/.local/bin` (see [Getting started](../../docs/getting-started.md))
 - `git` and authenticated [GitHub CLI](https://cli.github.com/) (`gh auth login`)
+- `outrider` Go CLI on `PATH` or `~/.local/bin` — or install the SHA-256-verified pinned binary directly from the **Doctor** tab (**Install Outrider Runtime**)
 
 ## Installation
+
+### From the Orca catalog (recommended)
+
+```bash
+orca plugin catalog add appetizers-io/outrider --json
+orca plugin install appetizers-io.outrider --json
+```
+
+Future releases update automatically via **Settings → Plugins → Update** or `orca plugin update --all --json`.
 
 ### From a local checkout (development)
 
