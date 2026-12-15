@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "outrider",
   "name": "Outrider",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Watch GitHub PR activity and launch isolated PR review sessions directly in Orca.",
   "author": {
     "name": "appetizers-io",
@@ -14,7 +14,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Outrider \u2014 Rides ahead of your review queue"
+    "alt": "Outrider — Rides ahead of your review queue"
   },
   "screenshots": [
     {
@@ -77,7 +77,7 @@
         "text": "Outrider",
         "icon": "branch",
         "tone": "neutral",
-        "tooltip": "Outrider PR review queue \u2014 click to scan now",
+        "tooltip": "Outrider PR review queue — click to scan now",
         "command": "outrider.scanNow"
       }
     ],
