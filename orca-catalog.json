@@ -1,0 +1,101 @@
+{
+  "catalogVersion": 2,
+  "owner": "appetizers-io",
+  "name": "Appetizers Orca Plugins",
+  "plugins": [
+    {
+      "id": "appetizers-io.outrider",
+      "name": "Outrider",
+      "description": "Watch GitHub PR activity and launch isolated PR review sessions directly in Orca.",
+      "homepage": "https://github.com/appetizers-io/outrider",
+      "repository": "https://github.com/appetizers-io/outrider",
+      "license": "Apache-2.0",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/appetizers-io/outrider",
+        "ref": "main",
+        "path": "apps/orca"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "73a0cf01746bc3a02bcf18559e86abd4558f3723",
+          "contentHash": "d93a44a586f67df18523c9ab9f8bbcc702cbc1ed424275a18ba0a0dbcfddfe5c",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.276",
+          "name": "Outrider",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Outrider"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Review PR"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Scan Now"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Toggle Polling"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.removed"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Outrider"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "outrider",
+              "detail": "node -e const cp=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');const home=os.homedir();const stateDir=process.env.OUTRIDER_OR…"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "workspace:write",
+            "workspace:create",
+            "agent:read",
+            "agent:launch",
+            "notifications:show",
+            "storage:own",
+            "settings:own"
+          ],
+          "images": {
+            "icon": {
+              "path": "apps/orca/assets/icon.png",
+              "alt": "Outrider",
+              "sha256": "b440f069cff2fafb567cdd4ed4c0a2fc4ff22200824e3049dd8b98c9eb2ecca8",
+              "width": 512,
+              "height": 512
+            },
+            "cover": {
+              "path": "apps/orca/assets/cover.png",
+              "alt": "Outrider — Rides ahead of your review queue",
+              "sha256": "ac0ddb8d9e52723aa55fdfedef949e1f50a654e14014439050dc0553bb8495c7",
+              "width": 2525,
+              "height": 606
+            },
+            "screenshots": [
+              {
+                "path": "apps/orca/assets/screenshots/queue.png",
+                "alt": "Outrider sidebar panel in Orca showing the PR review queue, controls, and tabs",
+                "sha256": "f4e78b05b10d45c2fd6b30907cba55f8808e66657c710cbf9555e6b2ccc8a47a",
+                "width": 1280,
+                "height": 800
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
