@@ -53,8 +53,10 @@ the Conventional Commit titles since the last tag (`feat:` minor, `fix:`
 patch, or the bump you choose: `patch`, `minor`, `major`) and writes the
 release notes. GoReleaser creates the tag and the release with the archives.
 The run needs a maintainer's approval (the `release` environment).
-The same run publishes the Homebrew cask and attests the archives' build
-provenance.
+The same run publishes the Homebrew cask, attests the archives' build
+provenance, and triggers both `crew-release.yml` (Kiro Crew app package +
+runtime pin) and `orca-release.yml` (Orca plugin `orca-vX.Y.Z` tag +
+`orca-catalog.json` + runtime pin).
 
 ### Homebrew tap
 

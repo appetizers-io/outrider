@@ -38,6 +38,17 @@ shows the real agent connection, README read and response; no push or post runs.
 outrider needs [`gh`](https://cli.github.com) (logged in), `git`, and
 `claude` or `codex`. tmux is only needed for the tmux launcher.
 
+## Integrations
+
+Outrider works standalone from the CLI and ships first-party integrations for
+both **Orca** and **Kiro Crew**, backed by the same Go runtime (with
+SHA-256-verified binary auto-install when `outrider` is not already on `PATH`):
+
+| Ecosystem | Install | Guide |
+|---|---|---|
+| **Orca** | `orca plugin catalog add appetizers-io/outrider && orca plugin install appetizers-io.outrider` | [Orca plugin](apps/orca/README.md) |
+| **Kiro Crew** | Install from the Kiro Crew app store or `apps/kiro-crew` | [Kiro Crew app](apps/kiro-crew/README.md) |
+
 ## Quickstart
 
 ```sh

@@ -9,6 +9,7 @@
 | [Safety](safety.md) | know what the guardrails do, and what they don't |
 | [Configuration](configuration.md) | change behaviour with the config file or flags |
 | [Classifiers](classifiers.md) | set up Jev or plug in your own launch check and tool gate |
+| [Orca](../apps/orca/README.md) | use the native Orca plugin for PR review queues, 3-tier workflows, and worktree sessions |
 | [Kiro Crew](../apps/kiro-crew/README.md) | use the Crew review inbox and static snapshot reviewer |
 | [Forgejo](forgejo.md) | render a review prompt and its offline context for a pull request on Forgejo |
 | [Terminals](terminals.md) | pick where sessions open: a terminal app or tmux |
