@@ -1,0 +1,202 @@
+{
+  "manifestVersion": 2,
+  "id": "outrider",
+  "name": "Outrider",
+  "version": "0.1.0",
+  "description": "Watch GitHub PR activity and launch isolated PR review sessions directly in Orca.",
+  "author": {
+    "name": "appetizers-io",
+    "url": "https://github.com/appetizers-io/outrider"
+  },
+  "repository": "https://github.com/appetizers-io/outrider",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/appetizers-io/outrider",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Outrider — Rides ahead of your review queue"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/queue.png",
+      "alt": "Outrider sidebar panel in Orca showing the PR review queue, controls, and tabs"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "outrider",
+        "title": "Outrider",
+        "icon": "branch",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "outrider.reviewPr",
+        "title": "Outrider: Review PR",
+        "when": "global"
+      },
+      {
+        "id": "outrider.scanNow",
+        "title": "Outrider: Scan Now",
+        "when": "global"
+      },
+      {
+        "id": "outrider.togglePolling",
+        "title": "Outrider: Toggle Polling",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Outrider",
+        "icon": "branch",
+        "tone": "neutral",
+        "tooltip": "Outrider PR review queue — click to scan now",
+        "command": "outrider.scanNow"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Poll interval (seconds)",
+        "description": "How often Outrider polls GitHub for PR activity.",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 3600
+      },
+      {
+        "key": "maxSessions",
+        "title": "Max concurrent sessions",
+        "description": "Maximum number of active Orca PR review sessions running at once.",
+        "type": "integer",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 20
+      },
+      {
+        "key": "defaultAgent",
+        "title": "Default review agent",
+        "description": "Orca coding agent launched when starting a PR review session (auto uses Orca's default agent).",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "antigravity",
+          "claude",
+          "codex",
+          "kiro",
+          "gemini",
+          "cursor",
+          "opencode",
+          "copilot"
+        ],
+        "enumLabels": [
+          "Orca default",
+          "Antigravity",
+          "Claude Code",
+          "Codex",
+          "Kiro",
+          "Gemini CLI",
+          "Cursor",
+          "OpenCode",
+          "GitHub Copilot"
+        ]
+      },
+      {
+        "key": "autoLaunch",
+        "title": "Auto-launch reviews",
+        "description": "Automatically start Orca review sessions for newly scanned PR activity when capacity is available.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "lookbackHours",
+        "title": "Lookback window (hours)",
+        "description": "How far back to inspect GitHub PR activity during scans.",
+        "type": "integer",
+        "default": 168,
+        "minimum": 1,
+        "maximum": 720
+      },
+      {
+        "key": "candidateLimit",
+        "title": "Candidate limit",
+        "description": "Maximum number of PR candidates inspected per scan.",
+        "type": "integer",
+        "default": 50,
+        "minimum": 1,
+        "maximum": 200
+      },
+      {
+        "key": "outriderBin",
+        "title": "Outrider binary path",
+        "description": "Optional explicit path to the outrider CLI binary. Leave empty to discover on PATH and ~/.local/bin.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/Users/you/.local/bin/outrider"
+      },
+      {
+        "key": "openWorkspaceOnStart",
+        "title": "Open workspace on start",
+        "description": "Focus the created Orca workspace automatically when a review session starts.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "outrider",
+        "command": "node",
+        "args": [
+          "-e",
+          "const cp=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');const home=os.homedir();const stateDir=process.env.OUTRIDER_ORCA_STATE_DIR||path.join(home,'.outrider-orca');const cfg=path.join(stateDir,'settings.json');const sep=path.delimiter;const extra=process.platform==='win32'?[path.join(home,'.local','bin')]:[path.join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin'];const env={...process.env,PATH:[process.env.PATH||'',...extra].filter(Boolean).join(sep)};const name=process.platform==='win32'?'outrider.exe':'outrider';const bin=process.env.OUTRIDER_BIN||[...extra,...(process.env.PATH||'').split(sep)].map(d=>path.join(d,name)).find(p=>fs.existsSync(p))||name;const r=cp.spawnSync(bin,['mcp','--config-format','crew','--config',cfg,'--state-dir',stateDir],{stdio:'inherit',env});process.exit(r.status??1);"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
