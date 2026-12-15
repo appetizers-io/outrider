@@ -103,7 +103,7 @@ jobs:
           PY
           "$ORCA_BIN" plugin validate catalog-source/orca-catalog.json --json
       - name: Open Orca catalog update PR
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           path: catalog-source
           base: main
