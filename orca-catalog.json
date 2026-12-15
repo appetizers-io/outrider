@@ -13,10 +13,102 @@
       "source": {
         "kind": "git",
         "url": "https://github.com/appetizers-io/outrider",
-        "ref": "v0.4.0",
+        "ref": "orca-v0.5.0",
         "path": "apps/orca"
       },
       "releases": [
+        {
+          "version": "0.5.0",
+          "commit": "7abd2a3a4811328b69af7fdde8e63c622fac0d56",
+          "contentHash": "05282766d36ced9caa7e741f1012663ebc9cbcaff85b8f7514abe1dca6a88863",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.276",
+          "name": "Outrider",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Outrider"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Review PR"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Scan Now"
+            },
+            {
+              "kind": "commands",
+              "name": "Outrider: Toggle Polling"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.removed"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Outrider"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "outrider",
+              "detail": "node -e const cp=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');const home=os.homedir();const stateDir=process.env.OUTRIDER_OR…"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "workspace:write",
+            "workspace:create",
+            "agent:read",
+            "agent:launch",
+            "notifications:show",
+            "storage:own",
+            "settings:own"
+          ],
+          "images": {
+            "icon": {
+              "path": "apps/orca/assets/icon.png",
+              "alt": "Outrider",
+              "sha256": "b440f069cff2fafb567cdd4ed4c0a2fc4ff22200824e3049dd8b98c9eb2ecca8",
+              "width": 512,
+              "height": 512
+            },
+            "cover": {
+              "path": "apps/orca/assets/cover.png",
+              "alt": "Outrider — Rides ahead of your review queue",
+              "sha256": "ac0ddb8d9e52723aa55fdfedef949e1f50a654e14014439050dc0553bb8495c7",
+              "width": 2525,
+              "height": 606
+            },
+            "screenshots": [
+              {
+                "path": "apps/orca/assets/screenshots/queue.png",
+                "alt": "Outrider PR review queue in Orca with active session and pending reviews",
+                "sha256": "de121d7c232a508ca83e6db9787da66b89c62990632154b131af4e85aebca5ab",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "apps/orca/assets/screenshots/repos.png",
+                "alt": "Outrider repository configuration with Group assignment, Orca project mapping, and Form/YAML workflow editor",
+                "sha256": "34de2304610b7280ab508c011197ddda87f49fa48e1c021783c312f0ad604ecf",
+                "width": 1280,
+                "height": 800
+              },
+              {
+                "path": "apps/orca/assets/screenshots/settings.png",
+                "alt": "Outrider Settings tab with global plugin settings, global workflows, and named workflow groups",
+                "sha256": "6b604833b8fb085c56409bd0904eaddcc7da79ed1abc7b049e4ed47d3009d97a",
+                "width": 1280,
+                "height": 800
+              }
+            ]
+          }
+        },
         {
           "version": "0.1.0",
           "commit": "632fb143916215f1a57ad5040a3f27a9a415dc8e",
@@ -56,7 +148,7 @@
             {
               "kind": "mcpServers",
               "name": "outrider",
-              "detail": "node -e const cp=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');const home=os.homedir();const stateDir=process.env.OUTRIDER_OR\u2026"
+              "detail": "node -e const cp=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');const home=os.homedir();const stateDir=process.env.OUTRIDER_OR…"
             }
           ],
           "capabilities": [
@@ -79,7 +171,7 @@
             },
             "cover": {
               "path": "apps/orca/assets/cover.png",
-              "alt": "Outrider \u2014 Rides ahead of your review queue",
+              "alt": "Outrider — Rides ahead of your review queue",
               "sha256": "ac0ddb8d9e52723aa55fdfedef949e1f50a654e14014439050dc0553bb8495c7",
               "width": 2525,
               "height": 606

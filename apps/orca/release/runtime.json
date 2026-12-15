@@ -1,29 +1,29 @@
 {
-  "version": "v0.4.0",
+  "version": "v0.5.0",
   "artifacts": {
     "darwin_amd64": {
-      "name": "outrider_0.4.0_darwin_amd64.tar.gz",
-      "sha256": "7d5631f3a96a8f9c52e7ae4c75f0f4b5f64d775fedc91335ac58b3864e30c1ee"
+      "name": "outrider_0.5.0_darwin_amd64.tar.gz",
+      "sha256": "fb457435fab9442ad2738c2443e3b50bdd5399653eb6b169022a7b96698bc27e"
     },
     "darwin_arm64": {
-      "name": "outrider_0.4.0_darwin_arm64.tar.gz",
-      "sha256": "534e9cafc03c40e2ac71dc1a927be9e2770f956a9545856027417a3dae3ebc5c"
+      "name": "outrider_0.5.0_darwin_arm64.tar.gz",
+      "sha256": "571e0aa81159a91bc8f888f5ac76f6668dc44869ec09ea8f5c9f22a7683a6112"
     },
     "linux_amd64": {
-      "name": "outrider_0.4.0_linux_amd64.tar.gz",
-      "sha256": "93a7681cbbd548a4d75d12e3d0c2e77ab291bece471904596cb7735bf26da0c8"
+      "name": "outrider_0.5.0_linux_amd64.tar.gz",
+      "sha256": "e34b6646adff9be2442c5fefa2a19b01a6d438a1ea090276d89b7fc22470c27d"
     },
     "linux_arm64": {
-      "name": "outrider_0.4.0_linux_arm64.tar.gz",
-      "sha256": "4025b76c9bb31e8357485269da8cf25e56576a5af24d0e17a7ba85b740e6bc3a"
+      "name": "outrider_0.5.0_linux_arm64.tar.gz",
+      "sha256": "f772f4a08c005b58df3bf498363c7090c08a17c38a6cc8044a0e7f822f41ac83"
     },
     "windows_amd64": {
-      "name": "outrider_0.4.0_windows_amd64.zip",
-      "sha256": "6d3a50d4618e01a4f79464b465c5d890ce6a417fe9009bfe1f5181a1477daf0d"
+      "name": "outrider_0.5.0_windows_amd64.zip",
+      "sha256": "e5807fdb94ed4062b22f3be20621ffe08a88eea5dda6155cbc7f14a2df08185e"
     },
     "windows_arm64": {
-      "name": "outrider_0.4.0_windows_arm64.zip",
-      "sha256": "7a501f43a7a3fc4c583dc310dd6d574fd9fdb72ff9348f326cfd349d28edddf9"
+      "name": "outrider_0.5.0_windows_arm64.zip",
+      "sha256": "ff62cd9e667b3a7a2ee26948596f0e69750a84b4724df9d52bfacfeaf2f652d4"
     }
   }
 }
