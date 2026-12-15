@@ -1,10 +1,21 @@
 // Unit tests for the Outrider Orca plugin worker.
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { type CommandRunner } from './exec'
+import { discoverOutrider, type CommandRunner } from './exec'
+import {
+  getBinaryName,
+  getPlatformKey,
+  getPrivateRuntimePath,
+  installPinnedRuntime,
+  readRuntimeRelease,
+  type FetchFn,
+  type RuntimeReleaseManifest
+} from './runtime'
 import { buildScanConfig } from './outrider-cli'
 import {
   defaultConfig,
@@ -637,6 +648,160 @@ test('manages global settings, groups, plugin settings, and standalone CLI confi
   // Delete group cleans up cleanly
   const afterDelete = await worker.request('outrider.groups.delete', { name: 'OCM' })
   assert.equal(afterDelete.config.groups.OCM, undefined)
+
+  await worker.deactivate()
+})
+
+function buildTestRuntimeArchive(version: string): {
+  archiveBytes: Buffer
+  sha256: string
+  manifest: RuntimeReleaseManifest
+  platformKey: string
+} {
+  const tmp = makeTempDir('outrider-archive-')
+  const binName = getBinaryName()
+  const binPath = path.join(tmp, binName)
+  fs.writeFileSync(binPath, '#!/bin/sh\necho "outrider"\n', { mode: 0o755 })
+
+  const platformKey = getPlatformKey()
+  const semver = version.slice(1)
+  const ext = platformKey.startsWith('windows_') ? 'zip' : 'tar.gz'
+  const archiveName = `outrider_${semver}_${platformKey}.${ext}`
+  const archivePath = path.join(tmp, archiveName)
+
+  if (ext === 'zip') {
+    execFileSync('tar', ['-a', '-cf', archivePath, '-C', tmp, binName])
+  } else {
+    execFileSync('tar', ['-czf', archivePath, '-C', tmp, binName])
+  }
+
+  const archiveBytes = fs.readFileSync(archivePath)
+  const sha256 = crypto.createHash('sha256').update(archiveBytes).digest('hex')
+  const manifest: RuntimeReleaseManifest = {
+    version,
+    artifacts: {
+      [platformKey]: { name: archiveName, sha256 }
+    }
+  }
+  return { archiveBytes, sha256, manifest, platformKey }
+}
+
+test('installPinnedRuntime verifies SHA-256, rejects tampered downloads, and deduplicates concurrent installs', async () => {
+  const stateDir = makeTempDir('outrider-runtime-install-')
+  const { archiveBytes, manifest } = buildTestRuntimeArchive('v0.4.0')
+
+  // Tampered download must fail closed and leave nothing installed
+  const tamperedBytes = Buffer.from(archiveBytes)
+  tamperedBytes[tamperedBytes.length - 1] ^= 0xff
+  const tamperedFetch: FetchFn = async () => new Response(tamperedBytes, { status: 200 })
+
+  await assert.rejects(
+    () => installPinnedRuntime(stateDir, makeDiscoveryRunner(), tamperedFetch, { manifest }),
+    /SHA-256 checksum mismatch/
+  )
+  const expectedPath = getPrivateRuntimePath(stateDir, manifest)
+  assert.ok(expectedPath)
+  assert.equal(fs.existsSync(expectedPath), false)
+
+  // Valid download succeeds and concurrent calls share a single fetch
+  let fetchCalls = 0
+  const validFetch: FetchFn = async () => {
+    fetchCalls++
+    return new Response(archiveBytes, { status: 200 })
+  }
+  const [res1, res2] = await Promise.all([
+    installPinnedRuntime(stateDir, makeDiscoveryRunner(), validFetch, { manifest }),
+    installPinnedRuntime(stateDir, makeDiscoveryRunner(), validFetch, { manifest })
+  ])
+  assert.equal(fetchCalls, 1)
+  assert.equal(res1.path, expectedPath)
+  assert.equal(res2.path, expectedPath)
+  assert.equal(res1.version, 'v0.4.0')
+  assert.equal(fs.existsSync(expectedPath), true)
+})
+
+test('discoverOutrider falls back to pinned private runtime when not on PATH', async () => {
+  const stateDir = makeTempDir('outrider-discover-private-')
+  const release = readRuntimeRelease()
+  const privatePath = getPrivateRuntimePath(stateDir, release)
+  assert.ok(privatePath)
+  fs.mkdirSync(path.dirname(privatePath), { recursive: true })
+  fs.writeFileSync(privatePath, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+  // Runner only treats the private runtime path as compatible (simulating missing/incompatible host binaries)
+  const runner: CommandRunner = async (cmd, args) => {
+    if (cmd !== privatePath) {
+      return { code: 1, stdout: '', stderr: 'not compatible' }
+    }
+    if (args.includes('scan') && args.includes('--help')) {
+      return { code: 0, stdout: 'Usage: --state-dir', stderr: '' }
+    }
+    if (args.includes('session-prompt') && args.includes('--help')) {
+      return { code: 0, stdout: 'PR ownership metadata', stderr: '' }
+    }
+    if (args.includes('capture') && args.includes('--help')) {
+      return { code: 0, stdout: 'Usage: --pr', stderr: '' }
+    }
+    if (args.includes('--version')) {
+      return { code: 0, stdout: 'outrider 0.4.0', stderr: '' }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  const prevOutriderBin = process.env.OUTRIDER_BIN
+  delete process.env.OUTRIDER_BIN
+  try {
+    const found = await discoverOutrider('', runner, stateDir)
+    assert.equal(found.ready, true)
+    assert.equal(found.path, privatePath)
+    assert.equal(found.version, '0.4.0')
+  } finally {
+    if (prevOutriderBin !== undefined) process.env.OUTRIDER_BIN = prevOutriderBin
+  }
+})
+
+test('outrider.runtime.install RPC handler installs pinned runtime and returns updated doctor report', async () => {
+  const stateDir = makeTempDir('outrider-rpc-install-')
+  const release = readRuntimeRelease()
+  const platformKey = getPlatformKey()
+  const pinned = release.artifacts[platformKey]
+  assert.ok(pinned, `Expected pinned artifact for ${platformKey}`)
+
+  // 1. Fail-closed when downloaded bytes do not match pinned SHA-256
+  main.setWorkerTestHooks({
+    runner: makeDiscoveryRunner(),
+    fetchFn: async () => new Response(Buffer.from('not-a-valid-tarball'), { status: 200 }),
+    stateDir
+  })
+
+  const host = mockHost({
+    settings: { outriderBin: '' },
+    results: { 'project.list': { projects: [], truncated: false } }
+  })
+
+  const worker = await mountWorker(main, { host })
+
+  await assert.rejects(
+    () => worker.request('outrider.runtime.install'),
+    /SHA-256 checksum mismatch/
+  )
+
+  // 2. Succeeds when archive matches manifest SHA-256 and returns { installed: true, path, version, doctor }
+  const { archiveBytes, manifest } = buildTestRuntimeArchive(release.version)
+  main.setWorkerTestHooks({
+    runner: makeDiscoveryRunner(),
+    fetchFn: async () => new Response(archiveBytes, { status: 200 }),
+    stateDir,
+    runtimeManifest: manifest
+  })
+
+  const result = await worker.request('outrider.runtime.install')
+  assert.equal(result.installed, true)
+  assert.equal(result.version, release.version)
+  assert.equal(result.path, getPrivateRuntimePath(stateDir, manifest))
+  assert.equal(fs.existsSync(result.path), true)
+  assert.equal(result.doctor.pinnedVersion, release.version)
+  assert.equal(result.doctor.checks.find((c) => c.name === 'outrider')?.ready, true)
 
   await worker.deactivate()
 })

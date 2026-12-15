@@ -68,20 +68,49 @@ jobs:
           ref: main
           path: catalog-source
           persist-credentials: false
-      - name: Update orca-catalog.json and plugin version
+      - name: Download release checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/checksums"
+          gh release download "$VERSION" --repo "$GH_REPO" --pattern 'checksums.txt' --dir "$RUNNER_TEMP/checksums"
+      - name: Update orca-catalog.json, plugin version, and pinned runtime checksums
         env:
           VERSION: ${{ inputs.version }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, re
           from pathlib import Path
 
           tag = os.environ['VERSION']
+          if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', tag):
+              raise SystemExit(f"Invalid release tag: {tag}")
           semver = tag[1:]
           rel = json.loads(Path(os.environ['RUNNER_TEMP'], 'orca-release-entry.json').read_text())
           if not rel.get('ok'):
               raise SystemExit(f"release-entry failed: {rel}")
           entry = rel['result']['entry']
+
+          checksums_text = Path(os.environ['RUNNER_TEMP'], 'checksums', 'checksums.txt').read_text()
+          artifacts = {}
+          for line in checksums_text.splitlines():
+              match = re.fullmatch(r'([a-f0-9]{64})\s+\*?(outrider_[A-Za-z0-9_.-]+)', line.strip())
+              if not match:
+                  continue
+              digest, name = match.groups()
+              for system in ('darwin', 'linux', 'windows'):
+                  for arch in ('amd64', 'arm64'):
+                      ext = 'zip' if system == 'windows' else 'tar.gz'
+                      if name == f'outrider_{semver}_{system}_{arch}.{ext}':
+                          artifacts[f'{system}_{arch}'] = {'name': name, 'sha256': digest}
+          if len(artifacts) != 6:
+              raise SystemExit(f"Expected 6 platform runtime archives in checksums.txt, found {len(artifacts)}: {sorted(artifacts)}")
+          runtime_lock = {
+              'version': tag,
+              'artifacts': {k: artifacts[k] for k in sorted(artifacts)}
+          }
 
           root = Path('catalog-source')
           manifest_path = root / 'apps/orca/orca-plugin.json'
@@ -92,6 +121,10 @@ jobs:
               raise SystemExit(f"Refusing to downgrade Orca plugin from {manifest['version']} to {semver}")
           manifest['version'] = semver
           manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+          runtime_path = root / 'apps/orca/release/runtime.json'
+          runtime_path.parent.mkdir(parents=True, exist_ok=True)
+          runtime_path.write_text(json.dumps(runtime_lock, indent=2) + '\n')
 
           cat_path = root / 'orca-catalog.json'
           cat = json.loads(cat_path.read_text())
@@ -111,10 +144,11 @@ jobs:
           sign-commits: true
           add-paths: |
             apps/orca/orca-plugin.json
+            apps/orca/release/runtime.json
             orca-catalog.json
           commit-message: 'chore(orca): publish catalog release ${{ inputs.version }}'
           title: 'chore(orca): publish catalog release ${{ inputs.version }}'
           body: |
-            Pin `orca-catalog.json` to the tagged release `${{ inputs.version }}` (exact commit and content hash from `orca plugin release-entry`) and align `apps/orca/orca-plugin.json` to `${{ inputs.version }}`.
+            Pin `orca-catalog.json` to the tagged release `${{ inputs.version }}` (exact commit and content hash from `orca plugin release-entry`), align `apps/orca/orca-plugin.json`, and pin `apps/orca/release/runtime.json` checksums from `checksums.txt`.
 
             Review and merge this PR to publish the release in the monorepo Orca catalog. GitHub's default workflow token does not trigger PR CI; close and reopen this PR as a maintainer to run the required checks before merging.
