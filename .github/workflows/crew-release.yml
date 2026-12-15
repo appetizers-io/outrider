@@ -73,26 +73,7 @@ jobs:
       - name: Update marketplace pin and version
         env:
           VERSION: ${{ inputs.version }}
-        run: |
-          python - <<'PY'
-          import json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, 'marketplace-source/scripts')
-          from prepare_crew_release import validate_registry
-          app = Path('marketplace-source/apps/kiro-crew')
-          manifest_path = app / 'app.json'
-          manifest = json.loads(manifest_path.read_text())
-          version = os.environ['VERSION'][1:]
-          def parts(value):
-              return tuple(map(int, value.split('.')))
-          if parts(manifest['version']) > parts(version):
-              raise SystemExit('Refusing to downgrade the marketplace app')
-          manifest['version'] = version
-          manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-          lock = Path(os.environ['RUNNER_TEMP']) / 'crew-app/release/runtime.json'
-          (app / 'release/runtime.json').write_bytes(lock.read_bytes())
-          validate_registry(Path('marketplace-source'), app)
-          PY
+        run: python scripts/prepare_crew_release.py "$VERSION" --update-source marketplace-source --lock "$RUNNER_TEMP/crew-app/release/runtime.json"
       - name: Open marketplace source update
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:

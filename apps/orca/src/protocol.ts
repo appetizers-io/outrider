@@ -157,7 +157,16 @@ export interface DoctorReport {
   binaryPath: string
   binaryVersion: string
   stateDir: string
+  canInstallRuntime: boolean
+  pinnedVersion: string
   checks: DoctorCheck[]
+}
+
+export interface RuntimeInstallResult {
+  installed: true
+  path: string
+  version: string
+  doctor: DoctorReport
 }
 
 export interface OutriderSnapshot {
@@ -216,6 +225,7 @@ declare module 'orca' {
   interface PluginRequests {
     'outrider.state': { output: OutriderSnapshot }
     'outrider.doctor': { output: DoctorReport }
+    'outrider.runtime.install': { output: RuntimeInstallResult }
     'outrider.scan': { output: OutriderSnapshot }
     'outrider.togglePolling': {
       input: { paused: boolean }

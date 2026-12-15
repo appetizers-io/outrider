@@ -27,8 +27,26 @@ async function refreshDoctor(): Promise<void> {
   })
 }
 
+async function installRuntime(): Promise<void> {
+  await runAction(
+    'install-runtime',
+    async () => {
+      const res = await plugin.request('outrider.runtime.install', undefined, {
+        timeoutMs: 120_000
+      })
+      set(doctor, res.doctor)
+      return res
+    },
+    (res) => `Installed Outrider runtime ${res.version}.`
+  )
+}
+
 export function DoctorTab({ snap, busy }: { snap: OutriderSnapshot; busy: string | null }) {
   const report = read(doctor)
+  const outriderReady = report?.checks.find((c) => c.name === 'outrider')?.ready ?? false
+  const showInstallButton = Boolean(
+    report && !outriderReady && report.canInstallRuntime && report.pinnedVersion
+  )
 
   return (
     <Stack gap="md">
@@ -57,6 +75,20 @@ export function DoctorTab({ snap, busy }: { snap: OutriderSnapshot; busy: string
               {busy === 'doctor' ? 'Checking…' : 'Run Check'}
             </Button>
           </Row>
+
+          {showInstallButton && report ? (
+            <Button
+              size="sm"
+              variant="primary"
+              icon="download"
+              disabled={busy !== null}
+              onPress={installRuntime}
+            >
+              {busy === 'install-runtime'
+                ? `Installing ${report.pinnedVersion}…`
+                : `Install Outrider Runtime (${report.pinnedVersion})`}
+            </Button>
+          ) : null}
 
           {report ? (
             <Stack gap="xs">

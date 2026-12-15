@@ -172,6 +172,8 @@ test('submits a manual PR URL from the Review PR tab', async () => {
     binaryPath: '/Users/test/.local/bin/outrider',
     binaryVersion: '0.3.0',
     stateDir: '/Users/test/.outrider-orca',
+    canInstallRuntime: false,
+    pinnedVersion: 'v0.4.0',
     checks: [{ name: 'outrider', ready: true, detail: '/Users/test/.local/bin/outrider (v0.3.0)' }]
   }
 
@@ -277,6 +279,78 @@ test('edits global workflows and saves plugin settings in Settings tab', async (
 
   await view.press({ text: 'Save Global Settings' })
   assert.equal(savedGlobal, true)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('shows Install Outrider Runtime button in Doctor tab and invokes outrider.runtime.install', async () => {
+  const state = makeSnapshot()
+  let installCalled = false
+  const missingReport: DoctorReport = {
+    ready: false,
+    binaryPath: '',
+    binaryVersion: '',
+    stateDir: '/Users/test/.outrider-orca',
+    canInstallRuntime: true,
+    pinnedVersion: 'v0.4.0',
+    checks: [
+      {
+        name: 'outrider',
+        ready: false,
+        detail: 'Compatible outrider binary not found on PATH or ~/.local/bin',
+        help: 'Install the pinned Outrider runtime (v0.4.0) below.'
+      },
+      { name: 'git', ready: true, detail: 'git version 2.47.0' },
+      { name: 'gh', ready: true, detail: 'Authenticated to github.com' }
+    ]
+  }
+  const readyReport: DoctorReport = {
+    ready: true,
+    binaryPath: '/Users/test/.outrider-orca/runtime/v0.4.0/outrider',
+    binaryVersion: '0.4.0',
+    stateDir: '/Users/test/.outrider-orca',
+    canInstallRuntime: false,
+    pinnedVersion: 'v0.4.0',
+    checks: [
+      {
+        name: 'outrider',
+        ready: true,
+        detail: '/Users/test/.outrider-orca/runtime/v0.4.0/outrider (v0.4.0)'
+      },
+      { name: 'git', ready: true, detail: 'git version 2.47.0' },
+      { name: 'gh', ready: true, detail: 'Authenticated to github.com' }
+    ]
+  }
+
+  const host = mockHost({
+    requests: {
+      'outrider.state': () => state,
+      'outrider.doctor': () => missingReport,
+      'outrider.runtime.install': () => {
+        installCalled = true
+        return {
+          installed: true as const,
+          path: '/Users/test/.outrider-orca/runtime/v0.4.0/outrider',
+          version: 'v0.4.0',
+          doctor: readyReport
+        }
+      }
+    }
+  })
+
+  view = await mount(panel, {
+    host,
+    persisted: { plugin: { 'outrider.tab': 'doctor' } }
+  })
+
+  await view.press({ text: 'Run Check' })
+  assert.ok(view.find({ text: 'Install Outrider Runtime (v0.4.0)' }))
+
+  await view.press({ text: 'Install Outrider Runtime (v0.4.0)' })
+  assert.equal(installCalled, true)
+  assert.ok(view.find({ text: /Installed Outrider runtime v0\.4\.0/ }))
+  assert.ok(view.find({ text: 'Ready' }))
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])

@@ -5,7 +5,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { promisify } from 'node:util'
 import type { DoctorCheck, DoctorReport } from './protocol'
-import { runConfigCheck } from './outrider-cli'
+import { defaultStateDir, runConfigCheck } from './outrider-cli'
+import { canInstallPinnedRuntime, getPrivateRuntimePath, readRuntimeRelease } from './runtime'
 
 const execFileAsync = promisify(execFile)
 
@@ -94,11 +95,13 @@ export function findOrcaBin(env: NodeJS.ProcessEnv = buildEnv()): string | null 
 
 export async function discoverOutrider(
   configuredBin?: string,
-  runner: CommandRunner = defaultRunner
+  runner: CommandRunner = defaultRunner,
+  stateDir: string = defaultStateDir()
 ): Promise<{ ready: boolean; path: string; version: string; reason?: string }> {
   const env = buildEnv()
   const home = os.homedir()
   const binName = process.platform === 'win32' ? 'outrider.exe' : 'outrider'
+  const privateRuntime = getPrivateRuntimePath(stateDir)
   const candidates = Array.from(
     new Set(
       [
@@ -107,7 +110,8 @@ export async function discoverOutrider(
         findExecutableOnPath('outrider', env),
         path.join(home, '.local', 'bin', binName),
         '/opt/homebrew/bin/outrider',
-        '/usr/local/bin/outrider'
+        '/usr/local/bin/outrider',
+        privateRuntime
       ].filter((c): c is string => Boolean(c))
     )
   )
@@ -160,7 +164,10 @@ export async function runDoctor(
   runner: CommandRunner = defaultRunner
 ): Promise<DoctorReport> {
   const env = buildEnv()
-  const runtime = await discoverOutrider(configuredBin, runner)
+  const runtime = await discoverOutrider(configuredBin, runner, stateDir)
+  const release = readRuntimeRelease()
+  const pinnedVersion = release.version || ''
+  const canInstallRuntime = !runtime.ready && canInstallPinnedRuntime(release)
   const checks: DoctorCheck[] = [
     {
       name: 'outrider',
@@ -170,7 +177,11 @@ export async function runDoctor(
         : runtime.reason || 'Not found',
       ...(runtime.ready
         ? {}
-        : { help: 'Install outrider on PATH or ~/.local/bin, or set outriderBin in plugin settings.' })
+        : {
+            help: canInstallRuntime
+              ? `Install the pinned Outrider runtime (${pinnedVersion}) below, install outrider on PATH or ~/.local/bin, or set outriderBin in plugin settings.`
+              : 'Install outrider on PATH or ~/.local/bin, or set outriderBin in plugin settings.'
+          })
     }
   ]
 
@@ -222,6 +233,8 @@ export async function runDoctor(
     binaryPath: runtime.path,
     binaryVersion: runtime.version,
     stateDir,
+    canInstallRuntime,
+    pinnedVersion,
     checks
   }
 }

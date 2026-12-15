@@ -18,9 +18,15 @@ import type {
   QueueItem,
   ReviewSession,
   ReviewUrlResult,
+  RuntimeInstallResult,
   SettingsConvertResult
 } from './protocol'
 import { defaultRunner, discoverOutrider, runDoctor, type CommandRunner } from './exec'
+import {
+  installPinnedRuntime,
+  type FetchFn,
+  type RuntimeReleaseManifest
+} from './runtime'
 import {
   detectGitRemotes,
   fetchPrRefInRepo,
@@ -78,20 +84,28 @@ import {
 const MAX_INLINE_PROMPT_CHARS = 3800
 
 let activeRunner: CommandRunner = defaultRunner
+let activeFetch: FetchFn = globalThis.fetch
 let activeStateDirOverride: string | null = null
+let activeRuntimeManifestOverride: RuntimeReleaseManifest | null = null
 let activeStop: (() => void) | null = null
 
 export function setWorkerTestHooks(hooks: {
   runner?: CommandRunner
+  fetchFn?: FetchFn
   stateDir?: string | null
+  runtimeManifest?: RuntimeReleaseManifest | null
 }): void {
   if (hooks.runner !== undefined) activeRunner = hooks.runner
+  if (hooks.fetchFn !== undefined) activeFetch = hooks.fetchFn
   if (hooks.stateDir !== undefined) activeStateDirOverride = hooks.stateDir
+  if (hooks.runtimeManifest !== undefined) activeRuntimeManifestOverride = hooks.runtimeManifest
 }
 
 export function resetWorkerTestHooks(): void {
   activeRunner = defaultRunner
+  activeFetch = globalThis.fetch
   activeStateDirOverride = null
+  activeRuntimeManifestOverride = null
 }
 
 function getStateDir(): string {
@@ -388,7 +402,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     let session: ReviewSession | null = null
     try {
-      const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+      const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
       if (!runtime.ready) {
         throw new Error(runtime.reason || 'Outrider CLI not found')
       }
@@ -664,7 +678,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     scanning = true
     await broadcastState(false)
     try {
-      const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+      const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
       if (!runtime.ready) {
         throw new Error(runtime.reason || 'Outrider CLI not found')
       }
@@ -860,7 +874,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await saveConfig(config)
     }
 
-    const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+    const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
     if (!runtime.ready) {
       throw new Error(runtime.reason || 'Outrider CLI not found')
     }
@@ -915,7 +929,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     settings: PluginSettings
   ): Promise<void> {
     if (nextConfig.repos.length === 0) return
-    const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+    const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
     if (!runtime.ready) return
     const check = await runConfigCheck(
       runtime.path,
@@ -943,6 +957,33 @@ export default function activate(orca: OrcaWorkerApi): void {
           })
         : null
     return toJson(await runDoctor(settings.outriderBin, getStateDir(), scanCfg, activeRunner))
+  })
+
+  orca.panels.handle('outrider.runtime.install', async (): Promise<RuntimeInstallResult> => {
+    const [config, settings] = await Promise.all([loadConfig(orca), readSettings(orca)])
+    const stateDir = getStateDir()
+    const installed = await installPinnedRuntime(
+      stateDir,
+      activeRunner,
+      activeFetch,
+      activeRuntimeManifestOverride ? { manifest: activeRuntimeManifestOverride } : undefined
+    )
+    await logActivity(`Installed Outrider runtime ${installed.version} to ${installed.path}`)
+    const scanCfg =
+      config.repos.length > 0
+        ? buildScanConfig(config, {
+            lookbackHours: settings.lookbackHours,
+            candidateLimit: settings.candidateLimit
+          })
+        : null
+    const report = await runDoctor(settings.outriderBin, stateDir, scanCfg, activeRunner)
+    await broadcastState(false)
+    return toJson({
+      installed: true as const,
+      path: installed.path,
+      version: installed.version,
+      doctor: report
+    })
   })
 
   orca.panels.handle('outrider.scan', async () => {
@@ -1240,7 +1281,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'outrider.settings.convert',
     async ({ content }): Promise<SettingsConvertResult> => {
       const settings = await readSettings(orca)
-      const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+      const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
       const converted = await runCrewSettingsConvert(
         runtime.ready ? runtime.path : undefined,
         content,
@@ -1252,7 +1293,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('outrider.cli.loadDefault', async (): Promise<CliDefaultConfigResult> => {
     const settings = await readSettings(orca)
-    const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+    const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
     const loaded = await runCrewDefaultConfig(
       runtime.ready ? runtime.path : undefined,
       activeRunner
@@ -1274,7 +1315,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw new Error('Provide Outrider CLI config YAML or a valid file path')
     }
 
-    const runtime = await discoverOutrider(settings.outriderBin, activeRunner)
+    const runtime = await discoverOutrider(settings.outriderBin, activeRunner, getStateDir())
     const targetRepo =
       input.target === 'repo' && input.repo
         ? input.repo

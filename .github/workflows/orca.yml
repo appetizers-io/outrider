@@ -1,10 +1,10 @@
 name: Orca plugin
 on:
   pull_request:
-    paths: ['orca-catalog.json', 'apps/orca/**', '.github/workflows/orca.yml', '.github/workflows/orca-release.yml', '.github/workflows/release.yml']
+    paths: ['orca-catalog.json', 'apps/orca/**', 'scripts/prepare_orca_release*.mjs', '.github/workflows/orca.yml', '.github/workflows/orca-release.yml', '.github/workflows/release.yml']
   push:
     branches: [main]
-    paths: ['orca-catalog.json', 'apps/orca/**', '.github/workflows/orca.yml', '.github/workflows/orca-release.yml', '.github/workflows/release.yml']
+    paths: ['orca-catalog.json', 'apps/orca/**', 'scripts/prepare_orca_release*.mjs', '.github/workflows/orca.yml', '.github/workflows/orca-release.yml', '.github/workflows/release.yml']
 permissions:
   contents: read
 jobs:
@@ -34,5 +34,6 @@ jobs:
           "$ORCA_BIN" plugin validate orca-catalog.json --json
       - name: Check panel scenarios and run unit tests
         run: |
+          node --test scripts/prepare_orca_release.test.mjs
           "$ORCA_BIN" plugin check apps/orca --json
           "$ORCA_BIN" plugin test apps/orca --json

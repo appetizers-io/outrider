@@ -170,5 +170,29 @@ export default defineCheck({
         scanError: 'GitHub CLI authentication expired; run gh auth login.'
       })
     }
+  },
+  doctorTab: {
+    persisted: { plugin: { 'outrider.tab': 'doctor' } },
+    requests: {
+      'outrider.state': () => baseSnapshot,
+      'outrider.doctor': () => ({
+        ready: false,
+        binaryPath: '',
+        binaryVersion: '',
+        stateDir: '/Users/test/.outrider-orca',
+        canInstallRuntime: true,
+        pinnedVersion: 'v0.4.0',
+        checks: [
+          {
+            name: 'outrider',
+            ready: false,
+            detail: 'Compatible outrider binary not found on PATH or ~/.local/bin',
+            help: 'Install the pinned Outrider runtime (v0.4.0) below.'
+          },
+          { name: 'git', ready: true, detail: 'git version 2.47.0' },
+          { name: 'gh', ready: true, detail: 'Authenticated to github.com' }
+        ]
+      })
+    }
   }
 })
